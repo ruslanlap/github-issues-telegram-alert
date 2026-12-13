@@ -8,7 +8,7 @@ function equal(a, b) {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
-const { format } = require('./format');
+const { format, formatMessage, appendToDigest, telegramMessage } = require('./format');
 
 function createNotifier(config, io) {
   if (!config.webhookSecret || !config.telegramSecret || !config.chatId || !config.users?.length || !config.dataFile) throw Error('Missing required notifier configuration');
@@ -52,17 +52,17 @@ function createNotifier(config, io) {
       const topicFor = x => config.topics?.[x.payload.repository?.full_name] || config.topics?.[x.event];
       const topic = topicFor(entry);
       const batch = [entry];
-      let text = format(entry.event, entry.payload);
-      if (!text) { const next = copy(); next.queue = next.queue.filter(x => x.id !== entry.id); save(next); return; }
+      let message = formatMessage(entry.event, entry.payload);
+      if (!message) { const next = copy(); next.queue = next.queue.filter(x => x.id !== entry.id); save(next); return; }
       if (config.digestMs) {
         for (const candidate of state.queue) {
           if (candidate.id === entry.id || candidate.next > Date.now() || topicFor(candidate) !== topic) continue;
-          const part = format(candidate.event, candidate.payload);
-          if (part && text.length + part.length + 2 <= 4000) { text += '\n\n' + part; batch.push(candidate); }
+          const combined = appendToDigest(message, formatMessage(candidate.event, candidate.payload));
+          if (combined) { message = combined; batch.push(candidate); }
         }
       }
       try {
-        const result = await io.send({ chat_id: config.chatId, text, ...(topic ? {message_thread_id: topic} : {}) });
+        const result = await io.send(telegramMessage(config.chatId, message.text, topic));
         if (!result || !Number.isSafeInteger(result.message_id)) throw Error('Telegram returned no message_id');
         const next = copy();
         const item = entry.payload.issue || entry.payload.pull_request;
