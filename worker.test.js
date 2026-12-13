@@ -59,11 +59,17 @@ test('digest sends due notifications together without a reply mapping',async()=>
   const {env,db,queued}=setup(); env.DIGEST_MS='1';
   const old=global.fetch, sent=[]; global.fetch=async(_url,opts)=>{sent.push(JSON.parse(opts.body)); return Response.json({ok:true,result:{message_id:9}})};
   try {
-    await worker.fetch(req('a','issues',payload),env);
-    await worker.fetch(req('b','issues',{...payload,issue:{number:2,title:'second'}}),env);
+    await worker.fetch(req('a','issues',{...payload,issue:{...payload.issue,body:'&'.repeat(1499)}}),env);
+    await worker.fetch(req('b','issues',{...payload,issue:{number:2,title:'second <title>',body:'&'.repeat(1499)}}),env);
     db.prepare('update deliveries set next_at=0').run();
     await worker.queue({messages:queued.map(body=>({body,ack(){},retry(){}}))},env);
-    assert.equal(sent.length,1); assert.match(sent[0].text,/issue/); assert.match(sent[0].text,/second/);
+    assert.equal(sent.length,1);
+    assert.equal(sent[0].parse_mode, 'HTML');
+    assert.deepEqual(sent[0].link_preview_options, { is_disabled: true });
+    assert.match(sent[0].text, /href="https:\/\/github.com\/alice">@alice<\/a>/);
+    assert.match(sent[0].text, /second &lt;title&gt;/);
+    assert.equal((sent[0].text.match(/&amp;/g) || []).length, 2998);
+    assert.ok(sent[0].text.length > 4096);
     assert.equal(db.prepare("select count(*) n from deliveries where status='done'").get().n,2);
     assert.equal(db.prepare('select count(*) n from messages').get().n,0);
   } finally {global.fetch=old}

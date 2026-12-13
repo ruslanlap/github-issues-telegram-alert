@@ -23,18 +23,22 @@ test('HTTP routes forward raw bytes without starting a listener on import', asyn
   } finally { server.close(); }
 });
 
-test('digest combines queued events into a single message', async () => {
+test('digest combines escaped HTML using its parsed length', async () => {
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'notifier-'));
   const sent = [];
   const n = createNotifier({webhookSecret:'s',telegramSecret:'t',chatId:'1',users:['2'],dataFile:path.join(dir,'state'),digestMs:1}, {send:async x => (sent.push(x),{message_id:1}),comment:async()=>{}});
-  const raw = Buffer.from(JSON.stringify({action:'opened',repository:{full_name:'a/b'},sender:{login:'x'},issue:{number:1,title:'x'}}));
+  const raw = Buffer.from(JSON.stringify({action:'opened',repository:{full_name:'a/b'},sender:{login:'x'},issue:{number:1,title:'x',body:'&'.repeat(1499)}}));
   const signature = 'sha256=' + crypto.createHmac('sha256','s').update(raw).digest('hex');
   n.receiveGithub(raw,{signature,event:'issues',delivery:'1'});
   n.receiveGithub(raw,{signature,event:'issues',delivery:'2'});
   await new Promise(r => setTimeout(r,5));
   await n.process();
   assert.equal(sent.length,1);
-  assert.equal((sent[0].text.match(/a\/b/g) || []).length,2);
+  assert.equal(sent[0].parse_mode, 'HTML');
+  assert.deepEqual(sent[0].link_preview_options, { is_disabled: true });
+  assert.equal((sent[0].text.match(/>a\/b<\/a>/g) || []).length, 2);
+  assert.equal((sent[0].text.match(/&amp;/g) || []).length, 2998);
+  assert.ok(sent[0].text.length > 4096);
   fs.rmSync(dir,{recursive:true,force:true});
 });
 
@@ -109,7 +113,9 @@ test('authorization, event rendering, filters and topic routing', async () => {
   const cases=[['issues',{action:'opened',issue:{number:1,title:'issue',body:'body',html_url:'https://example.com/i'}}],['issue_comment',{action:'created',issue:{number:1},comment:{body:'comment',html_url:'https://example.com/c'}}],['pull_request',{action:'opened',pull_request:{number:2,title:'pr'}}],['pull_request_review',{action:'submitted',pull_request:{number:2},review:{state:'approved'}}],['star',{action:'created'}],['push',{ref:'refs/heads/main',commits:[{id:'abcdef123',message:'commit message'}],compare:'https://example.com/diff'}],['check_run',{action:'completed',check_run:{conclusion:'failure',name:'build'}}],['workflow_run',{action:'completed',workflow_run:{conclusion:'failure',name:'ci'}}]];
   for (const [i,[event,payload]] of cases.entries()) { assert.equal(post(event,{...base,...payload},String(i)),200); await n.process(); }
   assert.equal(sent.length,cases.length); assert.ok(sent.every(x=>x.message_thread_id===123));
-  assert.match(sent[5].text,/abcdef1.*commit message/); assert.match(sent[1].text,/https:\/\/example.com\/c/);
+  assert.match(sent[5].text,/abcdef1.*commit message/);
+  assert.match(sent[1].text,/href="https:\/\/github.com\/a\/b\/issues\/1"/);
+  assert.doesNotMatch(sent[1].text,/example\.com/);
   post('issues',{...base,sender:{login:'other'},action:'opened',issue:{number:4}},'filtered'); await n.process(); assert.equal(sent.length,cases.length);
   assert.equal(await n.receiveTelegram({message:{chat:{id:1},from:{id:3},text:'x',reply_to_message:{message_id:1}}},'t'),403);
   assert.equal(await n.receiveTelegram({message:{chat:{id:9},from:{id:2},text:'x',reply_to_message:{message_id:1}}},'t'),403);

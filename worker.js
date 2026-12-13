@@ -1,5 +1,5 @@
 const crypto = require('node:crypto');
-const { format } = require('./format');
+const { format, formatMessage, appendToDigest, telegramMessage } = require('./format');
 const list = value => (value || '').split(',').map(x => x.trim()).filter(Boolean);
 const equal = (a,b) => typeof a === 'string' && typeof b === 'string' && !!b && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const run = (env,sql,...args) => env.DB.prepare(sql).bind(...args).run();
@@ -55,7 +55,7 @@ async function send(env,entries,text) {
   const entry=entries[0], p=JSON.parse(entry.payload);
   if (!text) return null;
   const topics=JSON.parse(env.TOPIC_ROUTES || '{}'); const topic=topics[p.repository?.full_name] || topics[entry.event];
-  const res=await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({chat_id:env.TELEGRAM_CHAT_ID,text,...(topic?{message_thread_id:topic}:{})}),signal:AbortSignal.timeout(10000)});
+  const res=await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(telegramMessage(env.TELEGRAM_CHAT_ID,text,topic)),signal:AbortSignal.timeout(10000)});
   const body=await res.json(); if (!res.ok || !body.ok || !Number.isSafeInteger(body.result?.message_id)) throw Error('Telegram rejected message');
   const item=p.issue || p.pull_request; const [owner,repo]=(p.repository?.full_name || '').split('/');
   if (entries.length === 1 && item?.number && p.installation?.id && owner && repo) await run(env,'INSERT OR REPLACE INTO messages (chat_id,message_id,owner,repo,issue_number,installation) VALUES (?,?,?,?,?,?)',String(env.TELEGRAM_CHAT_ID),body.result.message_id,owner,repo,item.number,p.installation.id);
@@ -68,21 +68,21 @@ async function deliver(env,id) {
   const entry=await first(env,'SELECT * FROM deliveries WHERE id=?',id);
   const entries=[entry];
   try {
-    let text=format(entry.event,JSON.parse(entry.payload));
-    if (text && Number(env.DIGEST_MS)>0) {
+    let message=formatMessage(entry.event,JSON.parse(entry.payload));
+    if (message && Number(env.DIGEST_MS)>0) {
       const topics=JSON.parse(env.TOPIC_ROUTES || '{}');
       const topic=x=>{const p=JSON.parse(x.payload); return topics[p.repository?.full_name] || topics[x.event] || null};
       const rows=await all(env,"SELECT * FROM deliveries WHERE id<>? AND status='pending' AND next_at<=? AND lease_until<=? ORDER BY next_at LIMIT 100",id,now,now);
       // ponytail: scan at most 100 due rows; use indexed topic buckets if throughput matters.
       for (const candidate of rows.results) {
         if (topic(candidate)!==topic(entry)) continue;
-        const part=format(candidate.event,JSON.parse(candidate.payload));
-        if (!part || text.length+part.length+2>4000) continue;
+        const combined=appendToDigest(message,formatMessage(candidate.event,JSON.parse(candidate.payload)));
+        if (!combined) continue;
         const claim=await run(env,"UPDATE deliveries SET lease_until=? WHERE id=? AND status='pending' AND next_at<=? AND lease_until<=?",lease,candidate.id,now,now);
-        if (claim.meta.changes) { entries.push(candidate); text+='\n\n'+part; }
+        if (claim.meta.changes) { entries.push(candidate); message=combined; }
       }
     }
-    if (text) await send(env,entries,text);
+    if (message) await send(env,entries,message.text);
     for (const item of entries) await run(env,"UPDATE deliveries SET status='done',lease_until=0 WHERE id=? AND lease_until=?",item.id,lease);
   } catch(e) {
     console.error('Delivery failed:',e.message);
