@@ -62,7 +62,7 @@ function createNotifier(config, io) {
         }
       }
       try {
-        const result = await io.send(telegramMessage(config.chatId, message.text, topic));
+        const result = await io.send(telegramMessage(config.chatId, message.text, topic, message.previewUrl));
         if (!result || !Number.isSafeInteger(result.message_id)) throw Error('Telegram returned no message_id');
         const next = copy();
         const item = entry.payload.issue || entry.payload.pull_request;

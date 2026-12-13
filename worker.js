@@ -51,11 +51,11 @@ async function github(request,env) {
   if (result.meta.changes && pass) await publish(env,id);
   return response(200);
 }
-async function send(env,entries,text) {
+async function send(env,entries,{text,previewUrl}) {
   const entry=entries[0], p=JSON.parse(entry.payload);
   if (!text) return null;
   const topics=JSON.parse(env.TOPIC_ROUTES || '{}'); const topic=topics[p.repository?.full_name] || topics[entry.event];
-  const res=await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(telegramMessage(env.TELEGRAM_CHAT_ID,text,topic)),signal:AbortSignal.timeout(10000)});
+  const res=await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(telegramMessage(env.TELEGRAM_CHAT_ID,text,topic,previewUrl)),signal:AbortSignal.timeout(10000)});
   const body=await res.json(); if (!res.ok || !body.ok || !Number.isSafeInteger(body.result?.message_id)) throw Error('Telegram rejected message');
   const item=p.issue || p.pull_request; const [owner,repo]=(p.repository?.full_name || '').split('/');
   if (entries.length === 1 && item?.number && p.installation?.id && owner && repo) await run(env,'INSERT OR REPLACE INTO messages (chat_id,message_id,owner,repo,issue_number,installation) VALUES (?,?,?,?,?,?)',String(env.TELEGRAM_CHAT_ID),body.result.message_id,owner,repo,item.number,p.installation.id);
@@ -82,7 +82,7 @@ async function deliver(env,id) {
         if (claim.meta.changes) { entries.push(candidate); message=combined; }
       }
     }
-    if (message) await send(env,entries,message.text);
+    if (message) await send(env,entries,message);
     for (const item of entries) await run(env,"UPDATE deliveries SET status='done',lease_until=0 WHERE id=? AND lease_until=?",item.id,lease);
   } catch(e) {
     console.error('Delivery failed:',e.message);

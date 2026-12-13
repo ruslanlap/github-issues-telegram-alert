@@ -161,7 +161,7 @@ function formatMessage(event, p) {
   add('');
   if (showEventLink) addLink(eventPrefix, eventLabel, eventUrl);
   add(timestamp);
-  return { text: lines.join('\n'), length };
+  return { text: lines.join('\n'), length, previewUrl: event === 'star' ? repoUrl : undefined };
 }
 
 function format(event, payload) {
@@ -176,12 +176,12 @@ function appendToDigest(message, part) {
   return { text, length: message.length + part.length + 2 };
 }
 
-function telegramMessage(chatId, text, topic) {
+function telegramMessage(chatId, text, topic, previewUrl) {
   return {
     chat_id: chatId,
     text,
     parse_mode: 'HTML',
-    link_preview_options: { is_disabled: true },
+    link_preview_options: previewUrl ? { url: previewUrl, prefer_large_media: true } : { is_disabled: true },
     ...(topic ? { message_thread_id: topic } : {})
   };
 }

@@ -23,19 +23,19 @@ jobs:
           CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           node --input-type=commonjs <<'JS'
-          const { format, telegramMessage } = require('./format');
+          const { formatMessage, telegramMessage } = require('./format');
           const { TOKEN, CHAT } = process.env;
           if (!TOKEN || !CHAT) {
             console.error('Configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Actions secrets.');
             process.exit(1);
           }
           async function send() {
-            const text = format('star', {
+            const { text, previewUrl } = formatMessage('star', {
               action: 'created',
               repository: { full_name: 'ruslanlap/PowerToysRun-CheatSheets', stargazers_count: 24 },
               sender: { login: 'v124rd' }
             });
-            const payload = telegramMessage(CHAT, '🧪 TEST · ' + text);
+            const payload = telegramMessage(CHAT, '🧪 TEST · ' + text, undefined, previewUrl);
             const res = await fetch('https://api.telegram.org/bot' + TOKEN + '/sendMessage', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload), signal: AbortSignal.timeout(15000)

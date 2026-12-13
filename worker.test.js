@@ -55,6 +55,20 @@ test('signed issue body cannot be reclassified as a pull request',async()=>{
   assert.equal((await worker.fetch(req('cross','pull_request',payload),env)).status,400);
   assert.equal(db.prepare('select count(*) n from deliveries').get().n,0);
 });
+test('star notification requests a large repository preview, not an author preview',async()=>{
+  const {env,queued}=setup();
+  const old=global.fetch, sent=[];
+  global.fetch=async(_url,opts)=>{sent.push(JSON.parse(opts.body)); return Response.json({ok:true,result:{message_id:9}})};
+  try {
+    const star={action:'created',repository:{full_name:'a/b',stargazers_count:30},sender:{login:'alice'}};
+    assert.equal((await worker.fetch(req('star','star',star),env)).status,200);
+    await worker.queue({messages:queued.map(body=>({body,ack(){},retry(){}}))},env);
+    assert.equal(sent.length,1);
+    assert.deepEqual(sent[0].link_preview_options,{url:'https://github.com/a/b',prefer_large_media:true});
+    assert.match(sent[0].text, /href="https:\/\/github.com\/alice">alice<\/a>/);
+  } finally {global.fetch=old}
+});
+
 test('digest sends due notifications together without a reply mapping',async()=>{
   const {env,db,queued}=setup(); env.DIGEST_MS='1';
   const old=global.fetch, sent=[]; global.fetch=async(_url,opts)=>{sent.push(JSON.parse(opts.body)); return Response.json({ok:true,result:{message_id:9}})};
