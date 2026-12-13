@@ -1,0 +1,59 @@
+name: Send Test Notification
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/test-telegram.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  send:
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Add and run Telegram notification smoke test')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Send one test and verify the GitHub profile link
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          node --input-type=commonjs <<'JS'
+          const { format, telegramMessage } = require('./format');
+          const { TOKEN, CHAT } = process.env;
+          if (!TOKEN || !CHAT) {
+            console.error('Configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Actions secrets.');
+            process.exit(1);
+          }
+          async function send() {
+            const text = format('star', {
+              action: 'created',
+              repository: { full_name: 'ruslanlap/PowerToysRun-CheatSheets', stargazers_count: 24 },
+              sender: { login: 'v124rd' }
+            });
+            const payload = telegramMessage(CHAT, '🧪 TEST · ' + text);
+            const res = await fetch('https://api.telegram.org/bot' + TOKEN + '/sendMessage', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload), signal: AbortSignal.timeout(15000)
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) return console.error('Telegram rejected test. HTTP', res.status);
+            const msg = data.result;
+            if (!msg.entities?.some(e => e.type === 'text_link' &&
+                e.url === 'https://github.com/v124rd' &&
+                msg.text.slice(e.offset, e.offset + e.length) === 'v124rd')) {
+              return console.error('Test sent but GitHub link could not be verified.');
+            }
+            console.log('Telegram accepted the test and confirmed the GitHub profile link.');
+            return true;
+          }
+          send().then(ok => { if (!ok) process.exitCode = 1; })
+            .catch(() => { console.error('Could not verify Telegram delivery.'); process.exitCode = 1; });
+          JS
