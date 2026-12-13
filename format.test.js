@@ -18,7 +18,7 @@ test('renders every event in the Telegram HTML style with event-specific links',
   ];
   for (const [event,payload,badge,detail,url] of cases) {
     const text = format(event,{...base,...payload});
-    for (const part of [`<b>${badge}</b>`, '📁 <a href="https://github.com/owner/repo">owner/repo</a>', '<a href="https://github.com/alice">@alice</a>', detail, url, '🕐']) assert.ok(text.includes(part), `${event}: missing ${part}: ${text}`);
+    for (const part of [`<b>${badge}</b>`, '📁 <a href="https://github.com/owner/repo">owner/repo</a>', '<a href="https://github.com/alice">alice</a>', detail, url, '🕐']) assert.ok(text.includes(part), `${event}: missing ${part}: ${text}`);
   }
 });
 
@@ -36,7 +36,7 @@ test('links the sender to their GitHub profile and escapes issue text', () => {
   });
 
   assert.match(text, /<b>🔵 ISSUE OPENED<\/b>/);
-  assert.match(text, /<a href="https:\/\/github\.com\/alice">@alice<\/a>/);
+  assert.match(text, /<a href="https:\/\/github\.com\/alice">alice<\/a>/);
   assert.match(text, /<a href="https:\/\/github\.com\/owner\/repo">owner\/repo<\/a>/);
   assert.match(text, /<a href="https:\/\/github\.com\/owner\/repo\/issues\/7">#7 — Fix &lt;parser&gt; &amp; emoji 🧪<\/a>/);
   assert.ok(text.includes('Keep &quot;quotes&quot; &amp; &lt;tags&gt;.'));
@@ -71,7 +71,7 @@ test('partial events keep useful text and link to resources that can be identifi
     action: 'created', repository, issue: { number: 7, pull_request: {} },
     comment: { id: 8, body: '<comment>' }, sender: { login: 'dependabot[bot]' }
   });
-  assert.match(comment, /href="https:\/\/github.com\/apps\/dependabot">@dependabot\[bot\]<\/a>/);
+  assert.match(comment, /href="https:\/\/github.com\/apps\/dependabot">dependabot\[bot\]<\/a>/);
   assert.match(comment, /href="https:\/\/github.com\/owner\/repo\/pull\/7#issuecomment-8"/);
   assert.match(comment, /&lt;comment&gt;/);
   const push = format('push', {
@@ -125,4 +125,14 @@ test('digest boundaries count parsed text and also cap the serialized HTML', () 
   assert.equal(appendToDigest(part, { text: 'a'.repeat(2000), length: 2000 }), null);
   const longHref = { text: '<a href="' + 'a'.repeat(17000) + '">x</a>', length: 1 };
   assert.equal(appendToDigest(longHref, longHref), null);
+});
+
+test('star sender is a GitHub link without Telegram mention syntax', () => {
+  const text = format('star', {
+    action: 'created',
+    repository: { full_name: 'ruslanlap/PowerToysRun-CheatSheets', stargazers_count: 24 },
+    sender: { login: 'v124rd' }
+  });
+  assert.ok(text.includes('<a href="https://github.com/v124rd">v124rd</a>'));
+  assert.doesNotMatch(text, /@v124rd/);
 });

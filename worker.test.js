@@ -66,7 +66,7 @@ test('digest sends due notifications together without a reply mapping',async()=>
     assert.equal(sent.length,1);
     assert.equal(sent[0].parse_mode, 'HTML');
     assert.deepEqual(sent[0].link_preview_options, { is_disabled: true });
-    assert.match(sent[0].text, /href="https:\/\/github.com\/alice">@alice<\/a>/);
+    assert.match(sent[0].text, /href="https:\/\/github.com\/alice">alice<\/a>/);
     assert.match(sent[0].text, /second &lt;title&gt;/);
     assert.equal((sent[0].text.match(/&amp;/g) || []).length, 2998);
     assert.ok(sent[0].text.length > 4096);

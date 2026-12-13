@@ -92,7 +92,7 @@ function formatMessage(event, p) {
     ? `${canonicalRepo}/${itemType}/${item.number}` : null;
   const itemUrl = githubUrl(item?.html_url) || githubUrl(p.issue?.pull_request?.html_url) || canonicalItem;
   const login = typeof p.sender?.login === 'string' ? p.sender.login : '';
-  const author = login ? `@${line(login, 200)}` : line(p.pusher?.name, 200) || 'Unknown';
+  const author = login ? line(login, 200) : line(p.pusher?.name, 200) || 'Unknown';
   const authorLabel = event === 'star' || event === 'issue_comment' ? 'From' : event === 'push' ? 'Pusher' : 'Author';
 
   const lines = [];
