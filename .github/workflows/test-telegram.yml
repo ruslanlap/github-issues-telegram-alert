@@ -1,16 +1,13 @@
 name: Send Test Notification
 on:
   workflow_dispatch:
-  push:
-    branches: [master]
-    paths: ['.github/workflows/test-telegram.yml']
 
 permissions:
   contents: read
 
 jobs:
   send:
-    if: github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Add and run Telegram notification smoke test')
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
