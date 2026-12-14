@@ -274,6 +274,21 @@ test('an unclosed fence in raw details does not hide the text after the HTML blo
   assert.doesNotMatch(text, /Hidden/);
 });
 
+test('raw details close before visible inline code, even after stray backticks', () => {
+  for (const lines of [
+    ['Before', '<details>', 'Hidden `', '~~~example', 'Hidden tail </details>', 'Actual: `crashes`'],
+    ['Before', '<details>', 'Hidden `', '<details>Hidden inner</details>',
+      'Hidden outer </details><details>Hidden adjacent</details>', 'Actual: `crashes`'],
+    ['Before', '<details>Hidden ` tail </details><details>Hidden adjacent `</details>Actual: `crashes`']
+  ]) {
+    const text = format('issues', {
+      action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body: lines.join('\n') }
+    });
+    assert.equal(text.split('\n\n')[2], '📖 Before\nActual: crashes');
+    assert.doesNotMatch(text, /Hidden|~~~example/);
+  }
+});
+
 test('a fence after a blank line in details protects a literal closing tag', () => {
   const body = [
     '<details>',

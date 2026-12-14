@@ -119,7 +119,7 @@ function advanceList(line, active, rawDetails) {
   return { active, fenceIndent: rawDetails ? null : parentIndent };
 }
 
-function indexInlineCode(text, offset, lines, active, rawDetails) {
+function indexInlineCode(text, offset, lines, active) {
   const ends = new Map();
   const previousTicks = new Map();
   let line = lines.get(text.lastIndexOf('\n', offset - 1) + 1);
@@ -137,7 +137,7 @@ function indexInlineCode(text, offset, lines, active, rawDetails) {
     if (!line || line.paragraphBoundary) break;
     // The persistent list stack lets lookahead use the renderer's fence rules
     // without changing the state the renderer will use when it reaches the line.
-    const next = advanceList(line, active, rawDetails);
+    const next = advanceList(line, active, false);
     active = next.active;
     if (line.marker && next.fenceIndent !== null) break;
   }
@@ -160,6 +160,17 @@ function readFence(text, { depth, marker, containerIndent, start }) {
     lines.push(content);
   }
   return { offset, code: lines.join('\n') };
+}
+
+function quotedDetailsEnd(text, offset, ticks) {
+  const start = offset + ticks.length;
+  if (text[start] !== '<' || text[offset - 1] === '\\') return start;
+  htmlTag.lastIndex = start;
+  const match = htmlTag.exec(text);
+  if (match?.[1].toLowerCase() !== 'details' || match[0].includes('\n')) return start;
+  const closingTick = start + match[0].length;
+  const end = closingTick + ticks.length;
+  return text.startsWith(ticks, closingTick) && text[end] !== '`' ? end : start;
 }
 
 function stripHtml(text, storeCode) {
@@ -200,8 +211,14 @@ function stripHtml(text, storeCode) {
         blankLine.lastIndex = offset;
         if (blankLine.test(text)) rawDetails = false;
       }
+      if (rawDetails && token[0] === '`') {
+        // Keep a directly quoted details tag literal, but let stray backticks
+        // leave subsequent raw HTML tags for the scanner.
+        offset = quotedDetailsEnd(text, offset, token);
+        continue;
+      }
       if (token[0] === '`' && offset >= inline.limit) {
-        inline = indexInlineCode(text, offset, lines, activeList, rawDetails);
+        inline = indexInlineCode(text, offset, lines, activeList);
       }
       const end = inline.ends.get(offset);
       if (end !== undefined && text[offset - 1] !== '\\') {
