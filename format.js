@@ -13,7 +13,9 @@ const htmlBlocks = new Set([
   'pre', 'section', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'
 ]);
 const quoteMarker = /[ \t]*>[ \t]?/y;
-const fenceMarker = /^([ \t]*)(?:([-+*]|\d{1,9}[.)])([ \t]+))?(`{3,}|~{3,})/;
+const listStart = /^([-+*]|\d{1,9}[.)])(?=[ \t]|$)([ \t]*)/;
+const thematicBreak = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,})$/;
+const fenceMarker = /^(`{3,}|~{3,})/;
 const fenceEnd = /^(?:`+|~+)$/;
 const htmlTag = /<\/?([a-z][\w-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
 const textToken = /[^<`\n]+|`+|[<\n]/y;
@@ -71,34 +73,39 @@ function stripQuotes(line, quoteLimit = Infinity) {
   return { depth, column, content: ' '.repeat(padding) + line.slice(offset) };
 }
 
-function openingFence(content, column) {
-  const opening = fenceMarker.exec(content);
-  if (!opening) return null;
-  const [, leading, listMarker, padding, marker] = opening;
+function parseLinePrefix(content, column, depth) {
+  const leading = /^[ \t]*/.exec(content)[0];
   const leadingColumn = endColumn(leading, column);
-  if (leadingColumn - column > 3) return null;
-  if (marker[0] === '`' && content.includes('`', opening[0].length)) return null;
-  const listColumn = leadingColumn + (listMarker?.length ?? 0);
-  const markerColumn = endColumn(padding ?? '', listColumn);
+  const indent = leadingColumn - column;
+  const text = content.slice(leading.length);
+  const item = thematicBreak.test(text) ? null : listStart.exec(text);
+  const listMarker = item?.[1];
+  const markerEnd = leadingColumn + (listMarker?.length ?? 0);
+  const padding = endColumn(item?.[2] ?? '', markerEnd) - markerEnd;
   // With wider padding, a list's content starts one column after its marker.
-  if (markerColumn - listColumn > 4) return null;
-  return { marker, listMarker, containerIndent: listMarker ? markerColumn - column : 0 };
+  const listIndent = markerEnd - column + (padding > 4 || !padding ? 1 : padding);
+  const fenceText = text.slice(item?.[0].length ?? 0);
+  const marker = padding <= 4 ? fenceMarker.exec(fenceText)?.[1] : undefined;
+  const validMarker = marker?.[0] !== '`' || !fenceText.includes('`', marker.length);
+  return { depth, indent, listMarker, listIndent, marker: validMarker ? marker : undefined };
 }
 
 function indexCode(text) {
-  // Index fence openings per line and pair equal-length backtick runs within a paragraph.
-  const fences = new Map();
+  // Collect line prefixes and pair equal-length backtick runs within a paragraph.
+  const lines = new Map();
   const inlineEnds = new Map();
   const previousTicks = new Map();
   let offset = 0;
   for (const line of text.split('\n')) {
     const { depth, column, content } = stripQuotes(line);
-    const opening = openingFence(content, column);
-    if (opening) {
-      fences.set(offset, { ...opening, depth, start: offset + line.length + 1 });
+    const blank = !content.trim();
+    const start = offset + line.length + 1;
+    const entry = blank ? null : parseLinePrefix(content, column, depth);
+    if (entry) lines.set(offset, { ...entry, start });
+    if (entry?.marker) {
       previousTicks.clear();
     } else {
-      const paragraphBoundary = !content.trim() || /^[ \t]*<(?:!--|\/?details(?=[\s/>]))/i.test(content);
+      const paragraphBoundary = blank || /^[ \t]*<(?:!--|\/?details(?=[\s/>]))/i.test(content);
       if (paragraphBoundary) previousTicks.clear();
       for (const match of line.matchAll(/`+/g)) {
         const length = match[0].length;
@@ -109,9 +116,25 @@ function indexCode(text) {
       }
       if (paragraphBoundary) previousTicks.clear();
     }
-    offset += line.length + 1;
+    offset = start;
   }
-  return { fences, inlineEnds };
+  return { lines, inlineEnds };
+}
+
+function advanceList(line, listItems, rawDetails) {
+  let active = listItems.at(-1);
+  // Blank lines are absent from the line index. Only an outdent ends an active item.
+  while (active && (line.depth < active.depth || (line.depth === active.depth && line.indent < active.indent))) {
+    listItems.pop();
+    active = listItems.at(-1);
+  }
+  const parentIndent = active?.depth === line.depth ? active.indent : 0;
+  if (line.indent - parentIndent > 3) return null;
+  if (line.listMarker && !rawDetails) {
+    listItems.push({ depth: line.depth, indent: line.listIndent });
+    return line.listIndent;
+  }
+  return parentIndent;
 }
 
 function readFence(text, { depth, marker, containerIndent, start }) {
@@ -133,18 +156,20 @@ function readFence(text, { depth, marker, containerIndent, start }) {
 }
 
 function stripHtml(text, storeCode) {
-  const { fences, inlineEnds } = indexCode(text);
+  const { lines, inlineEnds } = indexCode(text);
+  const listItems = [];
   const visible = [];
   let detailsDepth = 0;
   let rawDetails = false;
   let offset = 0;
   while (offset < text.length) {
-    const fence = fences.get(offset);
-    if (fence && !rawDetails) {
+    const line = lines.get(offset);
+    const containerIndent = line ? advanceList(line, listItems, rawDetails) : null;
+    if (line?.marker && containerIndent !== null && !rawDetails) {
       // Advance over the whole block, including any fence-like lines in its code.
-      const block = readFence(text, fence);
+      const block = readFence(text, { ...line, containerIndent });
       if (!detailsDepth && block.code) {
-        if (fence.listMarker) visible.push(fence.listMarker + ' ');
+        if (line.listMarker) visible.push(line.listMarker + ' ');
         visible.push(storeCode(block.code), '\n');
       }
       offset = block.offset;
