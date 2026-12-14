@@ -122,6 +122,40 @@ test('fenced code keeps literal details tags and the text after the fence', () =
   }
 });
 
+const markdownCodeCases = [
+  ['a list item', ['- ```html', '  <details>', '  console.log(1)', '  ```', 'Actual: crashes'],
+    '📖 • &lt;details&gt;\nconsole.log(1)\nActual: crashes'],
+  ['a blockquote', ['> ```html', '> <details>', '> console.log(1)', '> ```', 'Actual: crashes'],
+    '📖 &lt;details&gt;\nconsole.log(1)\nActual: crashes'],
+  ['a fence ending at EOF', ['```html', '<details>', 'console.log(1)'],
+    '📖 &lt;details&gt;\nconsole.log(1)'],
+  ['a multiline inline span', ['Try `<details>', '` then retry', 'Actual: crashes'],
+    '📖 Try &lt;details&gt; then retry\nActual: crashes']
+];
+
+for (const [label, body, expected] of markdownCodeCases) {
+  test(`keeps code in ${label}`, () => {
+    const text = format('issues', {
+      action: 'opened', repository: { full_name: 'owner/repo' },
+      issue: { number: 7, body: body.join('\n') }
+    });
+    assert.equal(text.split('\n\n')[2], expected);
+  });
+}
+
+test('fence-like lines in a 60,000-character issue are handled within the excerpt limits', () => {
+  const body = '```x\n'.repeat(12000);
+  const started = performance.now();
+  const text = formatMessage('issues', {
+    action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body }
+  });
+  const elapsed = performance.now() - started;
+  assert.equal(text.text.split('\n\n')[2], '📖 ' + '```x\n'.repeat(4) + '```x…');
+  assert.ok(text.length <= 4096);
+  // Leave ample headroom for CI while catching the previous repeated scans.
+  assert.ok(elapsed < 750, `Formatting 60,000 characters took ${elapsed.toFixed(0)} ms`);
+});
+
 test('inline code keeps literal HTML and Markdown while real details are omitted', () => {
   const body = [
     'Try `<details> **literal** &amp;` and ``a ` b``.',
