@@ -129,6 +129,12 @@ const markdownCodeCases = [
     '📖 &lt;details&gt;\nconsole.log(1)\nActual: crashes'],
   ['a fence ending at EOF', ['```html', '<details>', 'console.log(1)'],
     '📖 &lt;details&gt;\nconsole.log(1)'],
+  ['a fence with an indented delimiter',
+    ['```html', '    ```', '<details>', '   ```', 'Actual: crashes'],
+    '📖 ```\n&lt;details&gt;\nActual: crashes'],
+  ['a list fence with an indented delimiter',
+    ['- ```html', '      ```', '  <details>', '     ```', 'Actual: crashes'],
+    '📖 • ```\n&lt;details&gt;\nActual: crashes'],
   ['a multiline inline span', ['Try `<details>', '` then retry', 'Actual: crashes'],
     '📖 Try &lt;details&gt; then retry\nActual: crashes']
 ];
@@ -168,6 +174,41 @@ test('inline code keeps literal HTML and Markdown while real details are omitted
   });
   assert.equal(text.split('\n\n')[2],
     '📖 Try &lt;details&gt; **literal** &amp;amp; and a ` b.\nActual: crashes');
+});
+
+test('an unclosed fence in raw details does not hide the text after the HTML block', () => {
+  const body = [
+    '<details>',
+    '```html',
+    '<details>Hidden nested text</details>',
+    '<!-- </details> -->',
+    'Hidden text',
+    '</details>',
+    'Actual: crashes'
+  ].join('\n');
+  const text = format('issues', {
+    action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body }
+  });
+  assert.equal(text.split('\n\n')[2], '📖 Actual: crashes');
+  assert.doesNotMatch(text, /Hidden/);
+});
+
+test('a fence after a blank line in details protects a literal closing tag', () => {
+  const body = [
+    '<details>',
+    '',
+    '```html',
+    '</details>',
+    '```',
+    'Hidden text',
+    '</details>',
+    'Actual: crashes'
+  ].join('\n');
+  const text = format('issues', {
+    action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body }
+  });
+  assert.equal(text.split('\n\n')[2], '📖 Actual: crashes');
+  assert.doesNotMatch(text, /Hidden/);
 });
 
 test('excerpts preserve generic types and comparisons in code while stripping surrounding HTML', () => {

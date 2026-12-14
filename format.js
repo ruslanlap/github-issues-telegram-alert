@@ -17,6 +17,7 @@ const fenceMarker = /^([ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?)(`{3,}|~{3,})/;
 const fenceEnd = /^(?:`+|~+)$/;
 const htmlTag = /<\/?([a-z][\w-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
 const textToken = /[^<`\n]+|`+|[<\n]/y;
+const blankLine = /\n[ \t>]*(?=\n|$)/y;
 
 function escapeHtml(text) {
   return text.replace(/[&<>"']/g, character => entities[character]);
@@ -85,6 +86,7 @@ function indexCode(text) {
 
 function readFence(text, { depth, marker, indent, listMarker, start }) {
   const lines = [];
+  const containerIndent = listMarker ? indent : 0;
   let offset = start;
   while (offset < text.length) {
     const newline = text.indexOf('\n', offset);
@@ -93,8 +95,9 @@ function readFence(text, { depth, marker, indent, listMarker, start }) {
     const lineIndent = /^[ \t]*/.exec(content)[0].length;
     if (lineDepth < depth || (listMarker && content.trim() && lineIndent < indent)) break;
     offset = end + 1;
-    const delimiter = content.trim();
-    if (delimiter.startsWith(marker) && fenceEnd.test(delimiter)) break;
+    const delimiter = content.slice(lineIndent).trimEnd();
+    if (delimiter.startsWith(marker) && fenceEnd.test(delimiter) &&
+        /^ {0,3}$/.test(content.slice(containerIndent, lineIndent))) break;
     lines.push(content.slice(Math.min(lineIndent, indent)));
   }
   return { offset, code: lines.join('\n') };
@@ -104,10 +107,11 @@ function stripHtml(text, storeCode) {
   const { fences, inlineEnds } = indexCode(text);
   const visible = [];
   let detailsDepth = 0;
+  let rawDetails = false;
   let offset = 0;
   while (offset < text.length) {
     const fence = fences.get(offset);
-    if (fence) {
+    if (fence && !rawDetails) {
       // Advance over the whole block, including any fence-like lines in its code.
       const block = readFence(text, fence);
       if (!detailsDepth && block.code) {
@@ -127,6 +131,10 @@ function stripHtml(text, storeCode) {
     if (!tagMatch) {
       textToken.lastIndex = offset;
       const [token] = textToken.exec(text);
+      if (rawDetails && token === '\n') {
+        blankLine.lastIndex = offset;
+        if (blankLine.test(text)) rawDetails = false;
+      }
       const end = inlineEnds.get(offset);
       if (end !== undefined && text[offset - 1] !== '\\') {
         if (!detailsDepth) {
@@ -145,9 +153,17 @@ function stripHtml(text, storeCode) {
     const tag = tagName.toLowerCase();
     const closing = token.startsWith('</');
     if (tag === 'details') {
-      if (closing) detailsDepth = Math.max(0, detailsDepth - 1);
-      else detailsDepth += 1;
-      if (!detailsDepth) visible.push('\n');
+      if (closing) {
+        detailsDepth = Math.max(0, detailsDepth - 1);
+      } else {
+        detailsDepth += 1;
+        // A blank line ends raw HTML and allows Markdown inside the details body.
+        rawDetails = true;
+      }
+      if (!detailsDepth) {
+        rawDetails = false;
+        visible.push('\n');
+      }
     } else if (!detailsDepth && htmlBlocks.has(tag)) {
       visible.push(tag === 'li' && !closing ? '\n• ' : '\n');
     }
