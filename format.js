@@ -12,6 +12,12 @@ const htmlBlocks = new Set([
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'ol', 'p',
   'pre', 'section', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'
 ]);
+const quoteMarker = /[ \t]*>[ \t]?/y;
+const fenceMarker = /^([ \t]*)(?:([-+*]|\d{1,9}[.)])([ \t]+))?(`{3,}|~{3,})/;
+const fenceEnd = /^(?:`+|~+)$/;
+const htmlTag = /<\/?([a-z][\w-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
+const textToken = /[^<`\n]+|`+|[<\n]/y;
+const blankLine = /\n[ \t>]*(?=\n|$)/y;
 
 function escapeHtml(text) {
   return text.replace(/[&<>"']/g, character => entities[character]);
@@ -34,24 +40,164 @@ function clean(value) {
   return String(value).toWellFormed().replace(/\r\n?/g, '\n').replace(/\u0000/g, '');
 }
 
-function stripHtml(text) {
-  let detailsDepth = 0;
-  // Match comments and quoted attributes as units so their contents cannot close a details block.
-  return text.replace(/<!--[\s\S]*?(?:-->|$)|<\/?([a-z][\w-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+|</gi,
-    (token, tagName) => {
-      if (token.startsWith('<!--')) return '';
-      if (!tagName) return detailsDepth ? '' : token;
-      const tag = tagName.toLowerCase();
-      const closing = token.startsWith('</');
-      if (tag === 'details') {
-        if (closing) detailsDepth = Math.max(0, detailsDepth - 1);
-        else detailsDepth += 1;
-        return detailsDepth ? '' : '\n';
+function endColumn(text, column) {
+  if (!text.includes('\t')) return column + text.length;
+  for (const character of text) {
+    column += character === '\t' ? 4 - column % 4 : 1;
+  }
+  return column;
+}
+
+function stripQuotes(line, quoteLimit = Infinity) {
+  let depth = 0;
+  let column = 0;
+  let padding = 0;
+  let offset = 0;
+  while (depth < quoteLimit) {
+    quoteMarker.lastIndex = offset;
+    const match = quoteMarker.exec(line);
+    if (!match) break;
+    const prefix = match[0];
+    const markerIndex = prefix.indexOf('>');
+    const markerColumn = endColumn(prefix.slice(0, markerIndex), column + padding);
+    if (markerColumn - column > 3) break;
+    const afterMarker = markerColumn + 1;
+    const spacing = prefix.slice(markerIndex + 1);
+    column = afterMarker + spacing.length;
+    padding = endColumn(spacing, afterMarker) - column;
+    offset = quoteMarker.lastIndex;
+    depth += 1;
+  }
+  return { depth, column, content: ' '.repeat(padding) + line.slice(offset) };
+}
+
+function openingFence(content, column) {
+  const opening = fenceMarker.exec(content);
+  if (!opening) return null;
+  const [, leading, listMarker, padding, marker] = opening;
+  const leadingColumn = endColumn(leading, column);
+  if (leadingColumn - column > 3) return null;
+  if (marker[0] === '`' && content.includes('`', opening[0].length)) return null;
+  const listColumn = leadingColumn + (listMarker?.length ?? 0);
+  const markerColumn = endColumn(padding ?? '', listColumn);
+  // With wider padding, a list's content starts one column after its marker.
+  if (markerColumn - listColumn > 4) return null;
+  return { marker, listMarker, containerIndent: listMarker ? markerColumn - column : 0 };
+}
+
+function indexCode(text) {
+  // Index fence openings per line and pair equal-length backtick runs within a paragraph.
+  const fences = new Map();
+  const inlineEnds = new Map();
+  const previousTicks = new Map();
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    const { depth, column, content } = stripQuotes(line);
+    const opening = openingFence(content, column);
+    if (opening) {
+      fences.set(offset, { ...opening, depth, start: offset + line.length + 1 });
+      previousTicks.clear();
+    } else {
+      const paragraphBoundary = !content.trim() || /^[ \t]*<(?:!--|\/?details(?=[\s/>]))/i.test(content);
+      if (paragraphBoundary) previousTicks.clear();
+      for (const match of line.matchAll(/`+/g)) {
+        const length = match[0].length;
+        const start = offset + match.index;
+        const previous = previousTicks.get(length);
+        if (previous !== undefined) inlineEnds.set(previous, start);
+        previousTicks.set(length, start);
       }
-      if (detailsDepth) return '';
-      if (tag === 'li' && !closing) return '\n• ';
-      return htmlBlocks.has(tag) ? '\n' : '';
-    });
+      if (paragraphBoundary) previousTicks.clear();
+    }
+    offset += line.length + 1;
+  }
+  return { fences, inlineEnds };
+}
+
+function readFence(text, { depth, marker, containerIndent, start }) {
+  const lines = [];
+  let offset = start;
+  while (offset < text.length) {
+    const newline = text.indexOf('\n', offset);
+    const end = newline === -1 ? text.length : newline;
+    const { depth: lineDepth, column, content } = stripQuotes(text.slice(offset, end), depth);
+    const leading = /^[ \t]*/.exec(content)[0];
+    const indent = endColumn(leading, column) - column;
+    if (lineDepth < depth || (indent < containerIndent && content.trim())) break;
+    offset = end + 1;
+    const delimiter = content.slice(leading.length).trimEnd();
+    if (indent - containerIndent <= 3 && delimiter.startsWith(marker) && fenceEnd.test(delimiter)) break;
+    lines.push(content);
+  }
+  return { offset, code: lines.join('\n') };
+}
+
+function stripHtml(text, storeCode) {
+  const { fences, inlineEnds } = indexCode(text);
+  const visible = [];
+  let detailsDepth = 0;
+  let rawDetails = false;
+  let offset = 0;
+  while (offset < text.length) {
+    const fence = fences.get(offset);
+    if (fence && !rawDetails) {
+      // Advance over the whole block, including any fence-like lines in its code.
+      const block = readFence(text, fence);
+      if (!detailsDepth && block.code) {
+        if (fence.listMarker) visible.push(fence.listMarker + ' ');
+        visible.push(storeCode(block.code), '\n');
+      }
+      offset = block.offset;
+      continue;
+    }
+    if (text.startsWith('<!--', offset)) {
+      const end = text.indexOf('-->', offset + 4);
+      offset = end === -1 ? text.length : end + 3;
+      continue;
+    }
+    htmlTag.lastIndex = offset;
+    const tagMatch = text[offset] === '<' ? htmlTag.exec(text) : null;
+    if (!tagMatch) {
+      textToken.lastIndex = offset;
+      const [token] = textToken.exec(text);
+      if (rawDetails && token === '\n') {
+        blankLine.lastIndex = offset;
+        if (blankLine.test(text)) rawDetails = false;
+      }
+      const end = inlineEnds.get(offset);
+      if (end !== undefined && text[offset - 1] !== '\\') {
+        if (!detailsDepth) {
+          const code = text.slice(offset + token.length, end).replace(/\n/g, ' ');
+          visible.push(storeCode(code));
+        }
+        offset = end + token.length;
+      } else {
+        if (!detailsDepth) visible.push(token);
+        offset += token.length;
+      }
+      continue;
+    }
+    const [token, tagName] = tagMatch;
+    offset += token.length;
+    const tag = tagName.toLowerCase();
+    const closing = token.startsWith('</');
+    if (tag === 'details') {
+      if (closing) {
+        detailsDepth = Math.max(0, detailsDepth - 1);
+      } else {
+        detailsDepth += 1;
+        // A blank line ends raw HTML and allows Markdown inside the details body.
+        rawDetails = true;
+      }
+      if (!detailsDepth) {
+        rawDetails = false;
+        visible.push('\n');
+      }
+    } else if (!detailsDepth && htmlBlocks.has(tag)) {
+      visible.push(tag === 'li' && !closing ? '\n• ' : '\n');
+    }
+  }
+  return visible.join('');
 }
 
 function decodeHtml(text) {
@@ -65,7 +211,12 @@ function decodeHtml(text) {
 }
 
 function cleanExcerpt(value, maxLength) {
-  const text = stripHtml(clean(value))
+  const codeLiterals = [];
+  const text = stripHtml(clean(value), code => {
+    // clean() removes null characters from the input before placeholders are inserted.
+    codeLiterals.push(code);
+    return `\u0000${codeLiterals.length - 1}\u0000`;
+  })
     .replace(/^•[ \t]*\n\s*(?=[^\s•])/gm, '• ')
     .replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, '')
     .replace(/^[ \t]*\[[^\]\n]+\]:[^\n]*$/gm, '')
@@ -75,11 +226,12 @@ function cleanExcerpt(value, maxLength) {
     .replace(/^[ \t]*(?:[-=]{2,}|(?:[*_-][ \t]*){3,})[ \t]*$/gm, '')
     .replace(/^[ \t]*>[ \t]?/gm, '')
     .replace(/^[ \t]*[-+*][ \t]+/gm, '• ')
-    .replace(/(`+)([^`\n]+)\1/g, '$2')
     .replace(/(\*\*|__|~~)(?=\S)([^\n]*?\S)\1/g, '$2')
     .replace(/(?<!\w)([*_])(?=\S)([^\n]*?\S)\1(?!\w)/g, '$2');
 
-  const lines = decodeHtml(text).split(/[\r\n\u2028\u2029]/)
+  const lines = decodeHtml(text)
+    .replace(/\u0000(\d+)\u0000/g, (_, index) => codeLiterals[index])
+    .split(/[\r\n\u2028\u2029]/)
     .map(line => line.replace(/\s+/gu, ' ').trim())
     .filter(Boolean);
   const excerpt = lines.slice(0, EXCERPT_LINE_LIMIT).join('\n');

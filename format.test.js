@@ -47,7 +47,7 @@ const dependabotBody = [
   '<details data-label="Release > notes"><summary>Release notes</summary>',
   '<!-- </details> --><details><summary>Nested details</summary>Hidden</details>',
   '<p>Hidden changelog</p></details>',
-  '<!-- dependabot metadata -->',
+  '<!-- dependabot metadata\n<details>hidden comment content\n-->',
   '### Compatibility ###',
   '<p>Handles <strong>A &amp; B</strong><br>See &quot;what&#39;s new&quot;.</p>',
   '<ul><li><p>First&nbsp;fix</p></li><li>Second fix</li></ul>',
@@ -104,6 +104,163 @@ test('comment excerpts preserve readable block breaks, bullets and escaped liter
   ));
   assert.match(text, /href="https:\/\/github.com\/owner\/repo\/issues\/7#issuecomment-8"/);
   assert.doesNotMatch(text, /The issue body|example\.com/);
+});
+
+test('fenced code keeps literal details tags and the text after the fence', () => {
+  for (const fence of ['```', '~~~~']) {
+    const body = [
+      `${fence}html`,
+      '<details>',
+      'console.log(1)',
+      fence + fence[0],
+      'Actual: crashes'
+    ].join('\n');
+    const text = format('issues', {
+      action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body }
+    });
+    assert.equal(text.split('\n\n')[2], '📖 &lt;details&gt;\nconsole.log(1)\nActual: crashes');
+  }
+});
+
+const markdownCodeCases = [
+  ['a list item', ['- ```html', '  <details>', '  console.log(1)', '  ```', 'Actual: crashes'],
+    '📖 • &lt;details&gt;\nconsole.log(1)\nActual: crashes'],
+  ['a blockquote', ['> ```html', '> <details>', '> console.log(1)', '> ```', 'Actual: crashes'],
+    '📖 &lt;details&gt;\nconsole.log(1)\nActual: crashes'],
+  ['a fence ending at EOF', ['```html', '<details>', 'console.log(1)'],
+    '📖 &lt;details&gt;\nconsole.log(1)'],
+  ['a fence with an indented delimiter',
+    ['```html', '    ```', '<details>', '   ```', 'Actual: crashes'],
+    '📖 ```\n&lt;details&gt;\nActual: crashes'],
+  ['a list fence with an indented delimiter',
+    ['- ```html', '      ```', '  <details>', '     ```', 'Actual: crashes'],
+    '📖 • ```\n&lt;details&gt;\nActual: crashes'],
+  ['a fence opening in column four',
+    ['   ~~~html', '<details>', '   ~~~', 'Actual: crashes'],
+    '📖 &lt;details&gt;\nActual: crashes'],
+  ['a tab-padded list fence',
+    ['-\t```html', '\t<details>', '\t```', 'Actual: crashes'],
+    '📖 • &lt;details&gt;\nActual: crashes'],
+  ['a fence with three spaces inside a blockquote',
+    ['>    ```html', '> <details>', '>    ```', 'Actual: crashes'],
+    '📖 &lt;details&gt;\nActual: crashes'],
+  ['a tab-indented fence inside a blockquote',
+    ['>\t ~~~html', '> <details>', '>\t ~~~', 'Actual: crashes'],
+    '📖 &lt;details&gt;\nActual: crashes'],
+  ['a top-level fence with a tab-indented delimiter',
+    ['```html', '\t```', '<details>', '```', 'Actual: crashes'],
+    '📖 ```\n&lt;details&gt;\nActual: crashes'],
+  ['a multiline inline span', ['Try `<details>', '` then retry', 'Actual: crashes'],
+    '📖 Try &lt;details&gt; then retry\nActual: crashes']
+];
+
+for (const [label, body, expected] of markdownCodeCases) {
+  test(`keeps code in ${label}`, () => {
+    const text = format('issues', {
+      action: 'opened', repository: { full_name: 'owner/repo' },
+      issue: { number: 7, body: body.join('\n') }
+    });
+    assert.equal(text.split('\n\n')[2], expected);
+  });
+}
+
+test('indented delimiters do not open fences over a hidden changelog', () => {
+  for (const [prefix, delimiter] of [
+    ['    ', '```'], ['    ', '~~~'], ['\t', '```'], [' \t', '~~~'],
+    ['>     ', '```'], ['    > ', '```'], ['>   \t', '~~~'], ['>\t  ', '~~~'], ['-     ', '```']
+  ]) {
+    const body = [
+      'Repro', '', prefix + delimiter, '', '<details>',
+      'Hidden changelog ' + 'extra detail '.repeat(60),
+      '</details>', 'Actual: crashes'
+    ].join('\n');
+    const text = format('issues', {
+      action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body }
+    });
+    assert.ok(text.includes('Actual: crashes'), JSON.stringify(prefix + delimiter));
+    assert.doesNotMatch(text, /Hidden changelog|extra detail/);
+  }
+});
+
+test('fence-like lines in a 60,000-character issue are handled within the excerpt limits', () => {
+  const body = '```x\n'.repeat(12000);
+  const started = performance.now();
+  const text = formatMessage('issues', {
+    action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body }
+  });
+  const elapsed = performance.now() - started;
+  assert.equal(text.text.split('\n\n')[2], '📖 ' + '```x\n'.repeat(4) + '```x…');
+  assert.ok(text.length <= 4096);
+  // Leave ample headroom for CI while catching the previous repeated scans.
+  assert.ok(elapsed < 750, `Formatting 60,000 characters took ${elapsed.toFixed(0)} ms`);
+});
+
+test('inline code keeps literal HTML and Markdown while real details are omitted', () => {
+  const body = [
+    'Try `<details> **literal** &amp;` and ``a ` b``.',
+    '<details>Hidden `</details>` <p>Extra content</p></details>',
+    'Actual: crashes'
+  ].join('\n');
+  const text = format('issue_comment', {
+    action: 'created', repository: { full_name: 'owner/repo' },
+    issue: { number: 7 }, comment: { id: 8, body }
+  });
+  assert.equal(text.split('\n\n')[2],
+    '📖 Try &lt;details&gt; **literal** &amp;amp; and a ` b.\nActual: crashes');
+});
+
+test('an unclosed fence in raw details does not hide the text after the HTML block', () => {
+  const body = [
+    '<details>',
+    '```html',
+    '<details>Hidden nested text</details>',
+    '<!-- </details> -->',
+    'Hidden text',
+    '</details>',
+    'Actual: crashes'
+  ].join('\n');
+  const text = format('issues', {
+    action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body }
+  });
+  assert.equal(text.split('\n\n')[2], '📖 Actual: crashes');
+  assert.doesNotMatch(text, /Hidden/);
+});
+
+test('a fence after a blank line in details protects a literal closing tag', () => {
+  const body = [
+    '<details>',
+    '',
+    '```html',
+    '</details>',
+    '```',
+    'Hidden text',
+    '</details>',
+    'Actual: crashes'
+  ].join('\n');
+  const text = format('issues', {
+    action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body }
+  });
+  assert.equal(text.split('\n\n')[2], '📖 Actual: crashes');
+  assert.doesNotMatch(text, /Hidden/);
+});
+
+test('excerpts preserve generic types and comparisons in code while stripping surrounding HTML', () => {
+  const body = [
+    '<p><strong>Use</strong> `Array<string>` instead of `Array<number>`.</p>',
+    '```js',
+    'a<b && c>d',
+    '```',
+    '<div>Actual result</div>'
+  ].join('\n');
+  const text = format('pull_request', {
+    action: 'opened', repository: { full_name: 'owner/repo' },
+    pull_request: { number: 7, body }
+  });
+  assert.equal(text.split('\n\n')[2], [
+    '📖 Use Array&lt;string&gt; instead of Array&lt;number&gt;.',
+    'a&lt;b &amp;&amp; c&gt;d',
+    'Actual result'
+  ].join('\n'));
 });
 
 test('hidden-only excerpts are omitted on reopened issues', () => {
