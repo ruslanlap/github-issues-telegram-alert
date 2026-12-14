@@ -164,7 +164,16 @@ const markdownCodeCases = [
     ['- Repro', '', '    ```html', '    <details>', '', '<p>Actual: crashes</p>'],
     '📖 • Repro\n&lt;details&gt;\nActual: crashes'],
   ['a multiline inline span', ['Try `<details>', '` then retry', 'Actual: crashes'],
-    '📖 Try &lt;details&gt; then retry\nActual: crashes']
+    '📖 Try &lt;details&gt; then retry\nActual: crashes'],
+  ['a multiline inline span with an overindented fence candidate',
+    ['Try `<details>', '    ~~~example', '` then retry', 'Actual: crashes'],
+    '📖 Try &lt;details&gt; ~~~example then retry\nActual: crashes'],
+  ['a list span with an overindented fence candidate',
+    ['- Try `<details>', '      ~~~example', '  ` then retry', 'Actual: crashes'],
+    '📖 • Try &lt;details&gt; ~~~example then retry\nActual: crashes'],
+  ['a list fence that interrupts inline span pairing',
+    ['- Try `before', '    ~~~example', '    <details>', '    ~~~', '  ` then retry', 'Actual: crashes'],
+    '📖 • Try `before\n&lt;details&gt;\n` then retry\nActual: crashes']
 ];
 
 for (const [label, body, expected] of markdownCodeCases) {
