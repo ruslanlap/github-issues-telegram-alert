@@ -1,9 +1,17 @@
 const TELEGRAM_TEXT_LIMIT = 4096;
 const DIGEST_TEXT_LIMIT = 4000;
+const EXCERPT_TEXT_LIMIT = 350;
+const EXCERPT_LINE_LIMIT = 5;
 const GITHUB = 'https://github.com';
 const LOGIN = /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i;
 const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' });
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const decodedEntities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+const htmlBlocks = new Set([
+  'address', 'article', 'aside', 'blockquote', 'br', 'dd', 'div', 'dl', 'dt', 'footer',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'ol', 'p',
+  'pre', 'section', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'
+]);
 
 function escapeHtml(text) {
   return text.replace(/[&<>"']/g, character => entities[character]);
@@ -24,6 +32,59 @@ function clip(text, max, suffix = '…') {
 function clean(value) {
   if (typeof value !== 'string' && typeof value !== 'number') return '';
   return String(value).toWellFormed().replace(/\r\n?/g, '\n').replace(/\u0000/g, '');
+}
+
+function stripHtml(text) {
+  let detailsDepth = 0;
+  // Match comments and quoted attributes as units so their contents cannot close a details block.
+  return text.replace(/<!--[\s\S]*?(?:-->|$)|<\/?([a-z][\w-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+|</gi,
+    (token, tagName) => {
+      if (token.startsWith('<!--')) return '';
+      if (!tagName) return detailsDepth ? '' : token;
+      const tag = tagName.toLowerCase();
+      const closing = token.startsWith('</');
+      if (tag === 'details') {
+        if (closing) detailsDepth = Math.max(0, detailsDepth - 1);
+        else detailsDepth += 1;
+        return detailsDepth ? '' : '\n';
+      }
+      if (detailsDepth) return '';
+      if (tag === 'li' && !closing) return '\n• ';
+      return htmlBlocks.has(tag) ? '\n' : '';
+    });
+}
+
+function decodeHtml(text) {
+  return text.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[\da-f]+);/gi, (entity, value) => {
+    const key = value.toLowerCase();
+    if (key[0] !== '#') return decodedEntities[key];
+    const code = key[1] === 'x' ? Number.parseInt(key.slice(2), 16) : Number(key.slice(1));
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+      ? String.fromCodePoint(code) : entity;
+  });
+}
+
+function cleanExcerpt(value, maxLength) {
+  const text = stripHtml(clean(value))
+    .replace(/^•[ \t]*\n\s*(?=[^\s•])/gm, '• ')
+    .replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, '')
+    .replace(/^[ \t]*\[[^\]\n]+\]:[^\n]*$/gm, '')
+    .replace(/!?\[([^\]\n]+)\]\((?:<[^>\n]*>|[^()<>\n]|\([^()\n]*\))*\)/g, '$1')
+    .replace(/!?\[([^\]\n]+)\]\[[^\]\n]*\]/g, '$1')
+    .replace(/^[ \t]*#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, '$1')
+    .replace(/^[ \t]*(?:[-=]{2,}|(?:[*_-][ \t]*){3,})[ \t]*$/gm, '')
+    .replace(/^[ \t]*>[ \t]?/gm, '')
+    .replace(/^[ \t]*[-+*][ \t]+/gm, '• ')
+    .replace(/(`+)([^`\n]+)\1/g, '$2')
+    .replace(/(\*\*|__|~~)(?=\S)([^\n]*?\S)\1/g, '$2')
+    .replace(/(?<!\w)([*_])(?=\S)([^\n]*?\S)\1(?!\w)/g, '$2');
+
+  const lines = decodeHtml(text).split(/[\r\n\u2028\u2029]/)
+    .map(line => line.replace(/\s+/gu, ' ').trim())
+    .filter(Boolean);
+  const excerpt = lines.slice(0, EXCERPT_LINE_LIMIT).join('\n');
+  return clip(excerpt + (lines.length > EXCERPT_LINE_LIMIT ? '…' : ''), maxLength)
+    .replace(/\s+…$/, '…');
 }
 
 function line(value, max, suffix) {
@@ -116,10 +177,11 @@ function formatMessage(event, p) {
     add(`🌟 Total Stars: ${line(p.repository.stargazers_count, 40)}`);
   }
 
-  let detail = item?.body;
+  let body;
+  let detail;
   let eventUrl = itemUrl;
   if (event === 'issue_comment') {
-    detail = p.comment?.body;
+    body = p.comment?.body;
     eventUrl = githubUrl(p.comment?.html_url) ||
       (canonicalItem && positiveId(p.comment?.id) ? `${canonicalItem}#issuecomment-${p.comment.id}` : itemUrl);
   } else if (event === 'pull_request_review') {
@@ -144,6 +206,8 @@ function formatMessage(event, p) {
     if (!eventUrl && event === 'workflow_run' && canonicalRepo && positiveId(check.id)) {
       eventUrl = `${canonicalRepo}/actions/runs/${check.id}`;
     }
+  } else if ((event === 'issues' || event === 'pull_request') && p.action !== 'closed') {
+    body = item?.body;
   }
 
   const time = new Date().toLocaleString('uk-UA', {timeZone:'Europe/Kyiv',hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit'});
@@ -153,7 +217,10 @@ function formatMessage(event, p) {
   const showEventLink = eventUrl && eventUrl !== repoUrl && (!itemLabel || eventUrl !== itemUrl);
   const footerLength = 2 + timestamp.length + (showEventLink ? eventPrefix.length + eventLabel.length + 1 : 0);
   const detailPrefix = '📖 ';
-  const excerpt = clip(clean(detail), Math.min(1500, TELEGRAM_TEXT_LIMIT - length - footerLength - detailPrefix.length - 2));
+  const available = TELEGRAM_TEXT_LIMIT - length - footerLength - detailPrefix.length - 2;
+  const excerpt = body == null
+    ? clip(clean(detail), Math.min(1500, available))
+    : cleanExcerpt(body, Math.min(EXCERPT_TEXT_LIMIT, available));
   if (excerpt) {
     add('');
     add(detailPrefix + excerpt);

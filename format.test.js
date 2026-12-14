@@ -30,7 +30,7 @@ test('links the sender to their GitHub profile and escapes issue text', () => {
     issue: {
       number: 7,
       title: 'Fix <parser> & emoji 🧪',
-      body: 'Keep "quotes" & <tags>.',
+      body: 'Keep <em>"quotes"</em> & &lt;tags&gt;.',
       html_url: 'https://github.com/owner/repo/issues/7'
     }
   });
@@ -40,6 +40,79 @@ test('links the sender to their GitHub profile and escapes issue text', () => {
   assert.match(text, /<a href="https:\/\/github\.com\/owner\/repo">owner\/repo<\/a>/);
   assert.match(text, /<a href="https:\/\/github\.com\/owner\/repo\/issues\/7">#7 — Fix &lt;parser&gt; &amp; emoji 🧪<\/a>/);
   assert.ok(text.includes('Keep &quot;quotes&quot; &amp; &lt;tags&gt;.'));
+});
+
+const dependabotBody = [
+  'Bumps [example](https://github.com/owner/example/compare/v1.0.0...(v1.1.0)) from `1.0.0` to **1.1.0**.',
+  '<details data-label="Release > notes"><summary>Release notes</summary>',
+  '<!-- </details> --><details><summary>Nested details</summary>Hidden</details>',
+  '<p>Hidden changelog</p></details>',
+  '<!-- dependabot metadata -->',
+  '### Compatibility ###',
+  '<p>Handles <strong>A &amp; B</strong><br>See &quot;what&#39;s new&quot;.</p>',
+  '<ul><li><p>First&nbsp;fix</p></li><li>Second fix</li></ul>',
+  '- [Compare](https://github.com/owner/example/compare/v1.0.0...(v1.1.0))'
+].join('\n');
+
+test('cleans mixed Dependabot HTML and Markdown in opened and reopened PRs', () => {
+  for (const action of ['opened', 'reopened']) {
+    const text = format('pull_request', {
+      action, repository: { full_name: 'owner/repo' }, sender: { login: 'dependabot[bot]' },
+      pull_request: { number: 7, title: 'Bump example', body: dependabotBody }
+    });
+    assert.match(text, /href="https:\/\/github.com\/owner\/repo\/pull\/7"/);
+    assert.match(text, /href="https:\/\/github.com\/apps\/dependabot">dependabot\[bot\]/);
+    assert.equal(text.split('\n\n')[2], [
+      '📖 Bumps example from 1.0.0 to 1.1.0.',
+      'Compatibility',
+      'Handles A &amp; B',
+      'See &quot;what&#39;s new&quot;.',
+      '• First fix…'
+    ].join('\n'));
+    assert.doesNotMatch(text, /Hidden|metadata|@dependabot|\/compare\//);
+  }
+});
+
+test('closed and merged PRs and closed issues omit body excerpts', () => {
+  const repository = { full_name: 'owner/repo' };
+  const item = { number: 7, title: 'Bump example', body: dependabotBody };
+  const cases = [
+    ['pull_request', { pull_request: item }, '🔴 PR CLOSED', 'pull'],
+    ['pull_request', { pull_request: { ...item, merged: true } }, '🟣 PR MERGED', 'pull'],
+    ['issues', { issue: item }, '🟢 ISSUE CLOSED', 'issues']
+  ];
+  for (const [event, payload, badge, path] of cases) {
+    const text = format(event, { action: 'closed', repository, ...payload });
+    assert.ok(text.includes(`<b>${badge}</b>`));
+    assert.ok(text.includes(`<a href="https://github.com/owner/repo/${path}/7">#7 — Bump example</a>`));
+    assert.doesNotMatch(text, /📖|Bumps example|Compatibility/);
+  }
+});
+
+test('comment excerpts preserve readable block breaks, bullets and escaped literals', () => {
+  const repository = { full_name: 'owner/repo' };
+  const issue = { number: 7, body: 'The issue body' };
+  const comment = {
+    id: 8,
+    body: '## Result\r\n\r\n<div>  A  <b> B </b>  &nbsp; C </div>\r\n' +
+      '- _See_ [the docs][docs] and &#x3c;b&#62; &apos;here&apos;\n' +
+      '- ~~Old~~ `my_package`\n\n[docs]: https://example.com/docs'
+  };
+  const text = format('issue_comment', { action: 'created', repository, issue, comment });
+  assert.ok(text.includes(
+    '📖 Result\nA B C\n• See the docs and &lt;b&gt; &#39;here&#39;\n• Old my_package\n\n'
+  ));
+  assert.match(text, /href="https:\/\/github.com\/owner\/repo\/issues\/7#issuecomment-8"/);
+  assert.doesNotMatch(text, /The issue body|example\.com/);
+});
+
+test('hidden-only excerpts are omitted on reopened issues', () => {
+  const text = format('issues', {
+    action: 'reopened', repository: { full_name: 'owner/repo' },
+    issue: { number: 7, body: '<!-- template --><DETAILS>Extra content</DETAILS>\n\n' }
+  });
+  assert.match(text, /🟡 ISSUE REOPENED/);
+  assert.doesNotMatch(text, /📖|template|Extra content/);
 });
 
 test('validates GitHub destinations and continues to reliable fallbacks', () => {
@@ -69,7 +142,7 @@ test('partial events keep useful text and link to resources that can be identifi
   const repository = { full_name: 'owner/repo' };
   const comment = format('issue_comment', {
     action: 'created', repository, issue: { number: 7, pull_request: {} },
-    comment: { id: 8, body: '<comment>' }, sender: { login: 'dependabot[bot]' }
+    comment: { id: 8, body: '&lt;comment&gt;' }, sender: { login: 'dependabot[bot]' }
   });
   assert.match(comment, /href="https:\/\/github.com\/apps\/dependabot">dependabot\[bot\]<\/a>/);
   assert.match(comment, /href="https:\/\/github.com\/owner\/repo\/pull\/7#issuecomment-8"/);
@@ -101,21 +174,20 @@ test('clips before escaping and keeps whole graphemes, entities and tags', () =>
   const cluster = '👩🏽‍💻';
   const issue = {
     number: 1, title: '&'.repeat(498) + cluster + '& more',
-    body: "'".repeat(1498) + cluster + '& more',
+    body: '&#39;'.repeat(348) + cluster + '& more',
     html_url: 'https://github.com/a/b/issues/1'
   };
   const message = formatMessage('issues', {
     action: 'opened', repository: { full_name: 'a/b' }, sender: { login: 'alice' }, issue
   });
   assert.ok(message.text.includes('&amp;'.repeat(498) + '…</a>'));
-  assert.ok(message.text.includes('&#39;'.repeat(1498) + '…\n'));
+  assert.ok(message.text.includes('&#39;'.repeat(348) + '…\n'));
   assert.doesNotMatch(message.text, /[👩🏽‍💻]/u);
   const decoded = message.text
     .replace(/<\/?b>|<a href="[^"]+">|<\/a>/g, '')
     .replace(/&amp;/g, '&').replace(/&#39;/g, "'");
   assert.equal(message.length, decoded.length);
   assert.ok(message.length <= 4096);
-  assert.ok(message.text.length > 4096);
   assert.match(message.text, /🕐.*\(Kyiv\)$/);
 });
 
