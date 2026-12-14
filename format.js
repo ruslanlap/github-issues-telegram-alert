@@ -13,7 +13,7 @@ const htmlBlocks = new Set([
   'pre', 'section', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'
 ]);
 const quoteMarker = /[ \t]*>[ \t]?/y;
-const fenceMarker = /^([ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?)(`{3,}|~{3,})/;
+const fenceMarker = /^([ \t]*)(?:([-+*]|\d{1,9}[.)])([ \t]+))?(`{3,}|~{3,})/;
 const fenceEnd = /^(?:`+|~+)$/;
 const htmlTag = /<\/?([a-z][\w-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
 const textToken = /[^<`\n]+|`+|[<\n]/y;
@@ -40,16 +40,49 @@ function clean(value) {
   return String(value).toWellFormed().replace(/\r\n?/g, '\n').replace(/\u0000/g, '');
 }
 
+function endColumn(text, column) {
+  if (!text.includes('\t')) return column + text.length;
+  for (const character of text) {
+    column += character === '\t' ? 4 - column % 4 : 1;
+  }
+  return column;
+}
+
 function stripQuotes(line, quoteLimit = Infinity) {
   let depth = 0;
+  let column = 0;
+  let padding = 0;
   let offset = 0;
   while (depth < quoteLimit) {
     quoteMarker.lastIndex = offset;
-    if (!quoteMarker.test(line)) break;
+    const match = quoteMarker.exec(line);
+    if (!match) break;
+    const prefix = match[0];
+    const markerIndex = prefix.indexOf('>');
+    const markerColumn = endColumn(prefix.slice(0, markerIndex), column + padding);
+    if (markerColumn - column > 3) break;
+    const afterMarker = markerColumn + 1;
+    const spacing = prefix.slice(markerIndex + 1);
+    column = afterMarker + spacing.length;
+    padding = endColumn(spacing, afterMarker) - column;
     offset = quoteMarker.lastIndex;
     depth += 1;
   }
-  return { depth, content: line.slice(offset) };
+  return { depth, column, content: ' '.repeat(padding) + line.slice(offset) };
+}
+
+function openingFence(content, column) {
+  const opening = fenceMarker.exec(content);
+  if (!opening) return null;
+  const [, leading, listMarker, padding, marker] = opening;
+  const leadingColumn = endColumn(leading, column);
+  if (leadingColumn - column > 3) return null;
+  if (marker[0] === '`' && content.includes('`', opening[0].length)) return null;
+  const listColumn = leadingColumn + (listMarker?.length ?? 0);
+  const markerColumn = endColumn(padding ?? '', listColumn);
+  // With wider padding, a list's content starts one column after its marker.
+  if (markerColumn - listColumn > 4) return null;
+  return { marker, listMarker, containerIndent: listMarker ? markerColumn - column : 0 };
 }
 
 function indexCode(text) {
@@ -59,13 +92,10 @@ function indexCode(text) {
   const previousTicks = new Map();
   let offset = 0;
   for (const line of text.split('\n')) {
-    const { depth, content } = stripQuotes(line);
-    const opening = fenceMarker.exec(content);
-    if (opening && !(opening[2][0] === '`' && content.includes('`', opening[0].length))) {
-      const [, prefix, marker] = opening;
-      fences.set(offset, {
-        depth, marker, indent: prefix.length, listMarker: prefix.trim(), start: offset + line.length + 1
-      });
+    const { depth, column, content } = stripQuotes(line);
+    const opening = openingFence(content, column);
+    if (opening) {
+      fences.set(offset, { ...opening, depth, start: offset + line.length + 1 });
       previousTicks.clear();
     } else {
       const paragraphBoundary = !content.trim() || /^[ \t]*<(?:!--|\/?details(?=[\s/>]))/i.test(content);
@@ -84,21 +114,20 @@ function indexCode(text) {
   return { fences, inlineEnds };
 }
 
-function readFence(text, { depth, marker, indent, listMarker, start }) {
+function readFence(text, { depth, marker, containerIndent, start }) {
   const lines = [];
-  const containerIndent = listMarker ? indent : 0;
   let offset = start;
   while (offset < text.length) {
     const newline = text.indexOf('\n', offset);
     const end = newline === -1 ? text.length : newline;
-    const { depth: lineDepth, content } = stripQuotes(text.slice(offset, end), depth);
-    const lineIndent = /^[ \t]*/.exec(content)[0].length;
-    if (lineDepth < depth || (listMarker && content.trim() && lineIndent < indent)) break;
+    const { depth: lineDepth, column, content } = stripQuotes(text.slice(offset, end), depth);
+    const leading = /^[ \t]*/.exec(content)[0];
+    const indent = endColumn(leading, column) - column;
+    if (lineDepth < depth || (indent < containerIndent && content.trim())) break;
     offset = end + 1;
-    const delimiter = content.slice(lineIndent).trimEnd();
-    if (delimiter.startsWith(marker) && fenceEnd.test(delimiter) &&
-        /^ {0,3}$/.test(content.slice(containerIndent, lineIndent))) break;
-    lines.push(content.slice(Math.min(lineIndent, indent)));
+    const delimiter = content.slice(leading.length).trimEnd();
+    if (indent - containerIndent <= 3 && delimiter.startsWith(marker) && fenceEnd.test(delimiter)) break;
+    lines.push(content);
   }
   return { offset, code: lines.join('\n') };
 }

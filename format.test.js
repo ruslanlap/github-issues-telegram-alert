@@ -135,6 +135,21 @@ const markdownCodeCases = [
   ['a list fence with an indented delimiter',
     ['- ```html', '      ```', '  <details>', '     ```', 'Actual: crashes'],
     '📖 • ```\n&lt;details&gt;\nActual: crashes'],
+  ['a fence opening in column four',
+    ['   ~~~html', '<details>', '   ~~~', 'Actual: crashes'],
+    '📖 &lt;details&gt;\nActual: crashes'],
+  ['a tab-padded list fence',
+    ['-\t```html', '\t<details>', '\t```', 'Actual: crashes'],
+    '📖 • &lt;details&gt;\nActual: crashes'],
+  ['a fence with three spaces inside a blockquote',
+    ['>    ```html', '> <details>', '>    ```', 'Actual: crashes'],
+    '📖 &lt;details&gt;\nActual: crashes'],
+  ['a tab-indented fence inside a blockquote',
+    ['>\t ~~~html', '> <details>', '>\t ~~~', 'Actual: crashes'],
+    '📖 &lt;details&gt;\nActual: crashes'],
+  ['a top-level fence with a tab-indented delimiter',
+    ['```html', '\t```', '<details>', '```', 'Actual: crashes'],
+    '📖 ```\n&lt;details&gt;\nActual: crashes'],
   ['a multiline inline span', ['Try `<details>', '` then retry', 'Actual: crashes'],
     '📖 Try &lt;details&gt; then retry\nActual: crashes']
 ];
@@ -148,6 +163,24 @@ for (const [label, body, expected] of markdownCodeCases) {
     assert.equal(text.split('\n\n')[2], expected);
   });
 }
+
+test('indented delimiters do not open fences over a hidden changelog', () => {
+  for (const [prefix, delimiter] of [
+    ['    ', '```'], ['    ', '~~~'], ['\t', '```'], [' \t', '~~~'],
+    ['>     ', '```'], ['    > ', '```'], ['>   \t', '~~~'], ['>\t  ', '~~~'], ['-     ', '```']
+  ]) {
+    const body = [
+      'Repro', '', prefix + delimiter, '', '<details>',
+      'Hidden changelog ' + 'extra detail '.repeat(60),
+      '</details>', 'Actual: crashes'
+    ].join('\n');
+    const text = format('issues', {
+      action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body }
+    });
+    assert.ok(text.includes('Actual: crashes'), JSON.stringify(prefix + delimiter));
+    assert.doesNotMatch(text, /Hidden changelog|extra detail/);
+  }
+});
 
 test('fence-like lines in a 60,000-character issue are handled within the excerpt limits', () => {
   const body = '```x\n'.repeat(12000);
