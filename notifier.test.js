@@ -31,13 +31,14 @@ test('digest combines escaped HTML using its parsed length', async () => {
   const signature = 'sha256=' + crypto.createHmac('sha256','s').update(raw).digest('hex');
   n.receiveGithub(raw,{signature,event:'issues',delivery:'1'});
   n.receiveGithub(raw,{signature,event:'issues',delivery:'2'});
+  n.receiveGithub(raw,{signature,event:'issues',delivery:'3'});
   await new Promise(r => setTimeout(r,5));
   await n.process();
   assert.equal(sent.length,1);
   assert.equal(sent[0].parse_mode, 'HTML');
   assert.deepEqual(sent[0].link_preview_options, { is_disabled: true });
-  assert.equal((sent[0].text.match(/>a\/b<\/a>/g) || []).length, 2);
-  assert.equal((sent[0].text.match(/&amp;/g) || []).length, 2998);
+  assert.equal((sent[0].text.match(/>a\/b<\/a>/g) || []).length, 3);
+  assert.equal((sent[0].text.match(/&amp;/g) || []).length, 1047);
   assert.ok(sent[0].text.length > 4096);
   fs.rmSync(dir,{recursive:true,force:true});
 });

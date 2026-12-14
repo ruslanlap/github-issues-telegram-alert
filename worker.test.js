@@ -75,6 +75,7 @@ test('digest sends due notifications together without a reply mapping',async()=>
   try {
     await worker.fetch(req('a','issues',{...payload,issue:{...payload.issue,body:'&'.repeat(1499)}}),env);
     await worker.fetch(req('b','issues',{...payload,issue:{number:2,title:'second <title>',body:'&'.repeat(1499)}}),env);
+    await worker.fetch(req('c','issues',{...payload,issue:{number:3,title:'third',body:'&'.repeat(1499)}}),env);
     db.prepare('update deliveries set next_at=0').run();
     await worker.queue({messages:queued.map(body=>({body,ack(){},retry(){}}))},env);
     assert.equal(sent.length,1);
@@ -82,9 +83,9 @@ test('digest sends due notifications together without a reply mapping',async()=>
     assert.deepEqual(sent[0].link_preview_options, { is_disabled: true });
     assert.match(sent[0].text, /href="https:\/\/github.com\/alice">alice<\/a>/);
     assert.match(sent[0].text, /second &lt;title&gt;/);
-    assert.equal((sent[0].text.match(/&amp;/g) || []).length, 2998);
+    assert.equal((sent[0].text.match(/&amp;/g) || []).length, 1047);
     assert.ok(sent[0].text.length > 4096);
-    assert.equal(db.prepare("select count(*) n from deliveries where status='done'").get().n,2);
+    assert.equal(db.prepare("select count(*) n from deliveries where status='done'").get().n,3);
     assert.equal(db.prepare('select count(*) n from messages').get().n,0);
   } finally {global.fetch=old}
 });
