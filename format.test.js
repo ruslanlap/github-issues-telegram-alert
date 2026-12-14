@@ -47,7 +47,7 @@ const dependabotBody = [
   '<details data-label="Release > notes"><summary>Release notes</summary>',
   '<!-- </details> --><details><summary>Nested details</summary>Hidden</details>',
   '<p>Hidden changelog</p></details>',
-  '<!-- dependabot metadata -->',
+  '<!-- dependabot metadata\n<details>hidden comment content\n-->',
   '### Compatibility ###',
   '<p>Handles <strong>A &amp; B</strong><br>See &quot;what&#39;s new&quot;.</p>',
   '<ul><li><p>First&nbsp;fix</p></li><li>Second fix</li></ul>',
@@ -104,6 +104,55 @@ test('comment excerpts preserve readable block breaks, bullets and escaped liter
   ));
   assert.match(text, /href="https:\/\/github.com\/owner\/repo\/issues\/7#issuecomment-8"/);
   assert.doesNotMatch(text, /The issue body|example\.com/);
+});
+
+test('fenced code keeps literal details tags and the text after the fence', () => {
+  for (const fence of ['```', '~~~~']) {
+    const body = [
+      `${fence}html`,
+      '<details>',
+      'console.log(1)',
+      fence + fence[0],
+      'Actual: crashes'
+    ].join('\n');
+    const text = format('issues', {
+      action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body }
+    });
+    assert.equal(text.split('\n\n')[2], '📖 &lt;details&gt;\nconsole.log(1)\nActual: crashes');
+  }
+});
+
+test('inline code keeps literal HTML and Markdown while real details are omitted', () => {
+  const body = [
+    'Try `<details> **literal** &amp;` and ``a ` b``.',
+    '<details>Hidden `</details>` <p>Extra content</p></details>',
+    'Actual: crashes'
+  ].join('\n');
+  const text = format('issue_comment', {
+    action: 'created', repository: { full_name: 'owner/repo' },
+    issue: { number: 7 }, comment: { id: 8, body }
+  });
+  assert.equal(text.split('\n\n')[2],
+    '📖 Try &lt;details&gt; **literal** &amp;amp; and a ` b.\nActual: crashes');
+});
+
+test('excerpts preserve generic types and comparisons in code while stripping surrounding HTML', () => {
+  const body = [
+    '<p><strong>Use</strong> `Array<string>` instead of `Array<number>`.</p>',
+    '```js',
+    'a<b && c>d',
+    '```',
+    '<div>Actual result</div>'
+  ].join('\n');
+  const text = format('pull_request', {
+    action: 'opened', repository: { full_name: 'owner/repo' },
+    pull_request: { number: 7, body }
+  });
+  assert.equal(text.split('\n\n')[2], [
+    '📖 Use Array&lt;string&gt; instead of Array&lt;number&gt;.',
+    'a&lt;b &amp;&amp; c&gt;d',
+    'Actual result'
+  ].join('\n'));
 });
 
 test('hidden-only excerpts are omitted on reopened issues', () => {
