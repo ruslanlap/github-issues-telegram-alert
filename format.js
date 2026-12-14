@@ -12,6 +12,12 @@ const htmlBlocks = new Set([
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'ol', 'p',
   'pre', 'section', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'
 ]);
+const excerptTokens = new RegExp([
+  /^[ \t]*(?<fence>(?<marker>[`~])\k<marker>{2,})(?!\k<marker>)[^\n]*\n([\s\S]*?)^[ \t]*\k<fence>\k<marker>*[ \t]*$/.source,
+  /(?<![\\`])(?<ticks>`+)(?!`)([^\n]+?)(?<!`)\k<ticks>(?!`)/.source,
+  /<!--[\s\S]*?(?:-->|(?![\s\S]))|<\/?([a-z][\w-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/.source,
+  /[^<`~\n]+|`+|~+|[<\n]/.source
+].join('|'), 'gim');
 
 function escapeHtml(text) {
   return text.replace(/[&<>"']/g, character => entities[character]);
@@ -34,24 +40,25 @@ function clean(value) {
   return String(value).toWellFormed().replace(/\r\n?/g, '\n').replace(/\u0000/g, '');
 }
 
-function stripHtml(text) {
+function stripHtml(text, storeCode) {
   let detailsDepth = 0;
-  // Match comments and quoted attributes as units so their contents cannot close a details block.
-  return text.replace(/<!--[\s\S]*?(?:-->|$)|<\/?([a-z][\w-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+|</gi,
-    (token, tagName) => {
-      if (token.startsWith('<!--')) return '';
-      if (!tagName) return detailsDepth ? '' : token;
-      const tag = tagName.toLowerCase();
-      const closing = token.startsWith('</');
-      if (tag === 'details') {
-        if (closing) detailsDepth = Math.max(0, detailsDepth - 1);
-        else detailsDepth += 1;
-        return detailsDepth ? '' : '\n';
-      }
-      if (detailsDepth) return '';
-      if (tag === 'li' && !closing) return '\n• ';
-      return htmlBlocks.has(tag) ? '\n' : '';
-    });
+  // Match code, comments and quoted attributes before interpreting any tags inside them.
+  return text.replace(excerptTokens, (token, _fence, _marker, block, _ticks, inline, tagName) => {
+    const code = block ?? inline;
+    if (code !== undefined) return detailsDepth ? '' : storeCode(code);
+    if (token.startsWith('<!--')) return '';
+    if (!tagName) return detailsDepth ? '' : token;
+    const tag = tagName.toLowerCase();
+    const closing = token.startsWith('</');
+    if (tag === 'details') {
+      if (closing) detailsDepth = Math.max(0, detailsDepth - 1);
+      else detailsDepth += 1;
+      return detailsDepth ? '' : '\n';
+    }
+    if (detailsDepth) return '';
+    if (tag === 'li' && !closing) return '\n• ';
+    return htmlBlocks.has(tag) ? '\n' : '';
+  });
 }
 
 function decodeHtml(text) {
@@ -65,7 +72,12 @@ function decodeHtml(text) {
 }
 
 function cleanExcerpt(value, maxLength) {
-  const text = stripHtml(clean(value))
+  const codeLiterals = [];
+  const text = stripHtml(clean(value), code => {
+    // clean() removes null characters from the input before placeholders are inserted.
+    codeLiterals.push(code);
+    return `\u0000${codeLiterals.length - 1}\u0000`;
+  })
     .replace(/^•[ \t]*\n\s*(?=[^\s•])/gm, '• ')
     .replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, '')
     .replace(/^[ \t]*\[[^\]\n]+\]:[^\n]*$/gm, '')
@@ -75,11 +87,12 @@ function cleanExcerpt(value, maxLength) {
     .replace(/^[ \t]*(?:[-=]{2,}|(?:[*_-][ \t]*){3,})[ \t]*$/gm, '')
     .replace(/^[ \t]*>[ \t]?/gm, '')
     .replace(/^[ \t]*[-+*][ \t]+/gm, '• ')
-    .replace(/(`+)([^`\n]+)\1/g, '$2')
     .replace(/(\*\*|__|~~)(?=\S)([^\n]*?\S)\1/g, '$2')
     .replace(/(?<!\w)([*_])(?=\S)([^\n]*?\S)\1(?!\w)/g, '$2');
 
-  const lines = decodeHtml(text).split(/[\r\n\u2028\u2029]/)
+  const lines = decodeHtml(text)
+    .replace(/\u0000(\d+)\u0000/g, (_, index) => codeLiterals[index])
+    .split(/[\r\n\u2028\u2029]/)
     .map(line => line.replace(/\s+/gu, ' ').trim())
     .filter(Boolean);
   const excerpt = lines.slice(0, EXCERPT_LINE_LIMIT).join('\n');
