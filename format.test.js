@@ -150,8 +150,30 @@ const markdownCodeCases = [
   ['a top-level fence with a tab-indented delimiter',
     ['```html', '\t```', '<details>', '```', 'Actual: crashes'],
     '📖 ```\n&lt;details&gt;\nActual: crashes'],
+  ['a list continuation after a blank line',
+    ['- Repro', '', '    ```html', '    <details>', '    ```', '', 'Actual: crashes'],
+    '📖 • Repro\n&lt;details&gt;\nActual: crashes'],
+  ['an ordered list continuation',
+    ['123. Repro', '', '      ~~~html', '      <details>', '      ~~~', '', 'Actual: crashes'],
+    '📖 123. Repro\n&lt;details&gt;\nActual: crashes'],
+  ['a nested list continuation',
+    ['- Repro', '  - Nested', '', '       ```html', '       <details>', '       ```', '',
+      'Actual: crashes'],
+    '📖 • Repro\n• Nested\n&lt;details&gt;\nActual: crashes'],
+  ['an unclosed list continuation fence before an outdent',
+    ['- Repro', '', '    ```html', '    <details>', '', '<p>Actual: crashes</p>'],
+    '📖 • Repro\n&lt;details&gt;\nActual: crashes'],
   ['a multiline inline span', ['Try `<details>', '` then retry', 'Actual: crashes'],
-    '📖 Try &lt;details&gt; then retry\nActual: crashes']
+    '📖 Try &lt;details&gt; then retry\nActual: crashes'],
+  ['a multiline inline span with an overindented fence candidate',
+    ['Try `<details>', '    ~~~example', '` then retry', 'Actual: crashes'],
+    '📖 Try &lt;details&gt; ~~~example then retry\nActual: crashes'],
+  ['a list span with an overindented fence candidate',
+    ['- Try `<details>', '      ~~~example', '  ` then retry', 'Actual: crashes'],
+    '📖 • Try &lt;details&gt; ~~~example then retry\nActual: crashes'],
+  ['a list fence that interrupts inline span pairing',
+    ['- Try `before', '    ~~~example', '    <details>', '    ~~~', '  ` then retry', 'Actual: crashes'],
+    '📖 • Try `before\n&lt;details&gt;\n` then retry\nActual: crashes']
 ];
 
 for (const [label, body, expected] of markdownCodeCases) {
@@ -180,6 +202,32 @@ test('indented delimiters do not open fences over a hidden changelog', () => {
     assert.ok(text.includes('Actual: crashes'), JSON.stringify(prefix + delimiter));
     assert.doesNotMatch(text, /Hidden changelog|extra detail/);
   }
+});
+
+test('outdenting a nested list restores its parent fence limit, then the top-level limit', () => {
+  const body = [
+    '- Repro', '  - Nested', '', '  Parent step', '', '      ```',
+    '', 'Outside the list', '', '    ```', '', '<details>',
+    'Hidden changelog ' + 'extra detail '.repeat(60),
+    '</details>', 'Actual: crashes'
+  ].join('\n');
+  const text = format('issues', {
+    action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body }
+  });
+  assert.equal(text.split('\n\n')[2], '📖 • Repro\n• Nested\nParent step\nOutside the list\nActual: crashes');
+  assert.doesNotMatch(text, /Hidden changelog|extra detail/);
+});
+
+test('a thematic break ends a list without establishing a new list continuation', () => {
+  const body = [
+    '- Repro', '', '- - -', '', '    ```', '',
+    '  <details>Hidden changelog</details>', 'Actual: crashes'
+  ].join('\n');
+  const text = format('issues', {
+    action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body }
+  });
+  assert.equal(text.split('\n\n')[2], '📖 • Repro\nActual: crashes');
+  assert.doesNotMatch(text, /Hidden changelog/);
 });
 
 test('fence-like lines in a 60,000-character issue are handled within the excerpt limits', () => {
@@ -224,6 +272,21 @@ test('an unclosed fence in raw details does not hide the text after the HTML blo
   });
   assert.equal(text.split('\n\n')[2], '📖 Actual: crashes');
   assert.doesNotMatch(text, /Hidden/);
+});
+
+test('raw details close before visible inline code, even after stray backticks', () => {
+  for (const lines of [
+    ['Before', '<details>', 'Hidden `', '~~~example', 'Hidden tail </details>', 'Actual: `crashes`'],
+    ['Before', '<details>', 'Hidden `', '<details>Hidden inner</details>',
+      'Hidden outer </details><details>Hidden adjacent</details>', 'Actual: `crashes`'],
+    ['Before', '<details>Hidden ` tail </details><details>Hidden adjacent `</details>Actual: `crashes`']
+  ]) {
+    const text = format('issues', {
+      action: 'opened', repository: { full_name: 'owner/repo' }, issue: { number: 7, body: lines.join('\n') }
+    });
+    assert.equal(text.split('\n\n')[2], '📖 Before\nActual: crashes');
+    assert.doesNotMatch(text, /Hidden|~~~example/);
+  }
 });
 
 test('a fence after a blank line in details protects a literal closing tag', () => {

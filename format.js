@@ -13,7 +13,9 @@ const htmlBlocks = new Set([
   'pre', 'section', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'
 ]);
 const quoteMarker = /[ \t]*>[ \t]?/y;
-const fenceMarker = /^([ \t]*)(?:([-+*]|\d{1,9}[.)])([ \t]+))?(`{3,}|~{3,})/;
+const listStart = /^([-+*]|\d{1,9}[.)])(?=[ \t]|$)([ \t]*)/;
+const thematicBreak = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,})$/;
+const fenceMarker = /^(`{3,}|~{3,})/;
 const fenceEnd = /^(?:`+|~+)$/;
 const htmlTag = /<\/?([a-z][\w-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
 const textToken = /[^<`\n]+|`+|[<\n]/y;
@@ -71,47 +73,75 @@ function stripQuotes(line, quoteLimit = Infinity) {
   return { depth, column, content: ' '.repeat(padding) + line.slice(offset) };
 }
 
-function openingFence(content, column) {
-  const opening = fenceMarker.exec(content);
-  if (!opening) return null;
-  const [, leading, listMarker, padding, marker] = opening;
+function parseLinePrefix(content, column, depth) {
+  const leading = /^[ \t]*/.exec(content)[0];
   const leadingColumn = endColumn(leading, column);
-  if (leadingColumn - column > 3) return null;
-  if (marker[0] === '`' && content.includes('`', opening[0].length)) return null;
-  const listColumn = leadingColumn + (listMarker?.length ?? 0);
-  const markerColumn = endColumn(padding ?? '', listColumn);
+  const indent = leadingColumn - column;
+  const text = content.slice(leading.length);
+  const item = thematicBreak.test(text) ? null : listStart.exec(text);
+  const listMarker = item?.[1];
+  const markerEnd = leadingColumn + (listMarker?.length ?? 0);
+  const padding = endColumn(item?.[2] ?? '', markerEnd) - markerEnd;
   // With wider padding, a list's content starts one column after its marker.
-  if (markerColumn - listColumn > 4) return null;
-  return { marker, listMarker, containerIndent: listMarker ? markerColumn - column : 0 };
+  const listIndent = markerEnd - column + (padding > 4 || !padding ? 1 : padding);
+  const fenceText = text.slice(item?.[0].length ?? 0);
+  const marker = padding <= 4 ? fenceMarker.exec(fenceText)?.[1] : undefined;
+  const validMarker = marker?.[0] !== '`' || !fenceText.includes('`', marker.length);
+  return { depth, indent, listMarker, listIndent, marker: validMarker ? marker : undefined };
 }
 
-function indexCode(text) {
-  // Index fence openings per line and pair equal-length backtick runs within a paragraph.
-  const fences = new Map();
-  const inlineEnds = new Map();
-  const previousTicks = new Map();
+function indexLines(text) {
+  const lines = new Map();
   let offset = 0;
   for (const line of text.split('\n')) {
     const { depth, column, content } = stripQuotes(line);
-    const opening = openingFence(content, column);
-    if (opening) {
-      fences.set(offset, { ...opening, depth, start: offset + line.length + 1 });
-      previousTicks.clear();
-    } else {
-      const paragraphBoundary = !content.trim() || /^[ \t]*<(?:!--|\/?details(?=[\s/>]))/i.test(content);
-      if (paragraphBoundary) previousTicks.clear();
-      for (const match of line.matchAll(/`+/g)) {
-        const length = match[0].length;
-        const start = offset + match.index;
-        const previous = previousTicks.get(length);
-        if (previous !== undefined) inlineEnds.set(previous, start);
-        previousTicks.set(length, start);
-      }
-      if (paragraphBoundary) previousTicks.clear();
+    const start = offset + line.length + 1;
+    if (content.trim()) {
+      const paragraphBoundary = /^[ \t]*<(?:!--|\/?details(?=[\s/>]))/i.test(content);
+      lines.set(offset, { ...parseLinePrefix(content, column, depth), start, paragraphBoundary });
     }
-    offset += line.length + 1;
+    offset = start;
   }
-  return { fences, inlineEnds };
+  return lines;
+}
+
+function advanceList(line, active, rawDetails) {
+  // Blank lines are absent from the line index. Only an outdent ends an active item.
+  while (active && (line.depth < active.depth || (line.depth === active.depth && line.indent < active.indent))) {
+    active = active.parent;
+  }
+  const parentIndent = active?.depth === line.depth ? active.indent : 0;
+  if (line.indent - parentIndent > 3) return { active, fenceIndent: null };
+  if (line.listMarker && !rawDetails) {
+    active = { depth: line.depth, indent: line.listIndent, parent: active };
+    return { active, fenceIndent: line.listIndent };
+  }
+  return { active, fenceIndent: rawDetails ? null : parentIndent };
+}
+
+function indexInlineCode(text, offset, lines, active) {
+  const ends = new Map();
+  const previousTicks = new Map();
+  let line = lines.get(text.lastIndexOf('\n', offset - 1) + 1);
+  while (line) {
+    for (const match of text.slice(offset, line.start - 1).matchAll(/`+/g)) {
+      const length = match[0].length;
+      const start = offset + match.index;
+      const previous = previousTicks.get(length);
+      if (previous !== undefined) ends.set(previous, start);
+      previousTicks.set(length, start);
+    }
+    offset = line.start;
+    if (line.paragraphBoundary) break;
+    line = lines.get(offset);
+    if (!line || line.paragraphBoundary) break;
+    // The persistent list stack lets lookahead use the renderer's fence rules
+    // without changing the state the renderer will use when it reaches the line.
+    const next = advanceList(line, active, false);
+    active = next.active;
+    if (line.marker && next.fenceIndent !== null) break;
+  }
+  return { ends, limit: offset };
 }
 
 function readFence(text, { depth, marker, containerIndent, start }) {
@@ -132,23 +162,40 @@ function readFence(text, { depth, marker, containerIndent, start }) {
   return { offset, code: lines.join('\n') };
 }
 
+function quotedDetailsEnd(text, offset, ticks) {
+  const start = offset + ticks.length;
+  if (text[start] !== '<' || text[offset - 1] === '\\') return start;
+  htmlTag.lastIndex = start;
+  const match = htmlTag.exec(text);
+  if (match?.[1].toLowerCase() !== 'details' || match[0].includes('\n')) return start;
+  const closingTick = start + match[0].length;
+  const end = closingTick + ticks.length;
+  return text.startsWith(ticks, closingTick) && text[end] !== '`' ? end : start;
+}
+
 function stripHtml(text, storeCode) {
-  const { fences, inlineEnds } = indexCode(text);
+  const lines = indexLines(text);
+  let activeList = null;
+  let inline = { ends: new Map(), limit: 0 };
   const visible = [];
   let detailsDepth = 0;
   let rawDetails = false;
   let offset = 0;
   while (offset < text.length) {
-    const fence = fences.get(offset);
-    if (fence && !rawDetails) {
-      // Advance over the whole block, including any fence-like lines in its code.
-      const block = readFence(text, fence);
-      if (!detailsDepth && block.code) {
-        if (fence.listMarker) visible.push(fence.listMarker + ' ');
-        visible.push(storeCode(block.code), '\n');
+    const line = lines.get(offset);
+    if (line) {
+      const next = advanceList(line, activeList, rawDetails);
+      activeList = next.active;
+      if (line.marker && next.fenceIndent !== null) {
+        // Advance over fence-like lines in the code without indexing them again.
+        const block = readFence(text, { ...line, containerIndent: next.fenceIndent });
+        if (!detailsDepth && block.code) {
+          if (line.listMarker) visible.push(line.listMarker + ' ');
+          visible.push(storeCode(block.code), '\n');
+        }
+        offset = block.offset;
+        continue;
       }
-      offset = block.offset;
-      continue;
     }
     if (text.startsWith('<!--', offset)) {
       const end = text.indexOf('-->', offset + 4);
@@ -164,7 +211,16 @@ function stripHtml(text, storeCode) {
         blankLine.lastIndex = offset;
         if (blankLine.test(text)) rawDetails = false;
       }
-      const end = inlineEnds.get(offset);
+      if (rawDetails && token[0] === '`') {
+        // Keep a directly quoted details tag literal, but let stray backticks
+        // leave subsequent raw HTML tags for the scanner.
+        offset = quotedDetailsEnd(text, offset, token);
+        continue;
+      }
+      if (token[0] === '`' && offset >= inline.limit) {
+        inline = indexInlineCode(text, offset, lines, activeList);
+      }
+      const end = inline.ends.get(offset);
       if (end !== undefined && text[offset - 1] !== '\\') {
         if (!detailsDepth) {
           const code = text.slice(offset + token.length, end).replace(/\n/g, ' ');
